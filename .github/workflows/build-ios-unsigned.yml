@@ -63,6 +63,7 @@ jobs:
         working-directory: ios
         run: |
           set -euo pipefail
+          set -o pipefail
           xcodebuild \
             -workspace Stickify.xcworkspace \
             -scheme Stickify \
@@ -75,7 +76,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            ONLY_ACTIVE_ARCH=NO
+            ONLY_ACTIVE_ARCH=NO 2>&1 | tee ../build/archive.log
+
+      - name: Print compile errors
+        if: failure()
+        run: |
+          grep -nE "error:|fatal error|Compiling" build/archive.log | tail -40 || true
 
       - name: Package unsigned IPA
         run: |

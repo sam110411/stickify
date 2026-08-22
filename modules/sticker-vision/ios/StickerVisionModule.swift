@@ -1,4 +1,5 @@
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 import os
@@ -91,7 +92,7 @@ public class StickerVisionModule: Module {
     let inputURL = try resolveURL(uri)
     let (cgImage, exifOrientation) = try loadDownscaledImage(url: inputURL, maxDimension: maxDimension)
 
-    var ciImage = CIImage(cgImage: cgImage)
+    let ciImage = CIImage(cgImage: cgImage)
       .oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
 
     let handler = VNImageRequestHandler(ciImage: ciImage, options: [:])
