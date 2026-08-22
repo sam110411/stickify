@@ -14,6 +14,7 @@ import { Checkerboard } from '@/components/checkerboard';
 import { ThemedText } from '@/components/themed-text';
 import { Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   StickerVision,
   extractNativeMessage,
@@ -120,7 +121,7 @@ export default function EditorScreen() {
   };
 
   return (
-    <View style={[styles.safe, { backgroundColor: theme.background }]}>
+    <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top']}>
       <View style={styles.header}>
         <Pressable
           accessibilityRole="button"
@@ -217,7 +218,7 @@ export default function EditorScreen() {
           </Pressable>
         ) : null}
       </View>
-    </View>
+    </SafeAreaView>
   );
 }
 
