@@ -63,6 +63,7 @@ jobs:
         working-directory: ios
         run: |
           set -euo pipefail
+          mkdir -p ../build
           set -o pipefail
           xcodebuild \
             -workspace Stickify.xcworkspace \
