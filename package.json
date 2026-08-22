@@ -1,9 +1,10 @@
 {
   "name": "stickify",
   "main": "expo-router/entry",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "dependencies": {
     "expo": "~57.0.15",
+    "expo-build-properties": "~57.0.13",
     "expo-constants": "~57.0.13",
     "expo-glass-effect": "~57.0.1",
     "expo-haptics": "~57.0.1",

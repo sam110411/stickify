@@ -1,0 +1,251 @@
+import CoreImage
+import Foundation
+import ImageIO
+import os
+import Photos
+import Vision
+
+import ExpoModulesCore
+
+enum StickerVisionError: String, LocalizedError {
+  case unsupportedOS = "UNSUPPORTED_OS"
+  case invalidInput = "INVALID_INPUT"
+  case decodeFailed = "DECODE_FAILED"
+  case noSubjectFound = "NO_SUBJECT_FOUND"
+  case encodeFailed = "ENCODE_FAILED"
+  case canceled = "CANCELED"
+
+  var errorDescription: String? { rawValue }
+}
+
+public final class RequestRegistry: @unchecked Sendable {
+  private let lock = OSAllocatedUnfairLock<[String: VNRequest]>(initialState: [:])
+
+  public func register(_ request: VNRequest, id: String) {
+    lock.withLock { $0[id] = request }
+  }
+
+  public func cancel(_ id: String) -> Bool {
+    guard let request = lock.withLock({ $0[id] }) else { return false }
+    request.cancel()
+    lock.withLock { _ = $0.removeValue(forKey: id) }
+    return true
+  }
+
+  public func unregister(_ id: String) {
+    lock.withLock { _ = $0.removeValue(forKey: id) }
+  }
+}
+
+public class StickerVisionModule: Module {
+  static let maxDimensionLimit: CGFloat = 4096
+  static let defaultMaxDimension: CGFloat = 2048
+
+  private let registry = RequestRegistry()
+  private let processingQueue = DispatchQueue(label: "app.stickify.vision", qos: .userInitiated)
+  private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+
+  public func definition() -> ModuleDefinition {
+    Name("StickerVision")
+
+    AsyncFunction("removeBackground") { (uri: String, maxDimension: Double?, requestId: String?) -> [String: Any] in
+      let effectiveRequestId = requestId ?? UUID().uuidString
+      return try await withCheckedThrowingContinuation { continuation in
+        processingQueue.async { [weak self] in
+          guard let self else {
+            continuation.resume(throwing: StickerVisionError.decodeFailed)
+            return
+          }
+          do {
+            let result = try self.process(
+              uri: uri,
+              maxDimension: Self.clampDimension(maxDimension),
+              requestId: effectiveRequestId
+            )
+            continuation.resume(returning: result)
+          } catch {
+            self.registry.unregister(effectiveRequestId)
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+
+    AsyncFunction("cancel") { (requestId: String) -> Bool in
+      registry.cancel(requestId)
+    }
+  }
+
+  static func clampDimension(_ value: Double?) -> CGFloat {
+    guard let value, value.isFinite, value > 0 else {
+      return defaultMaxDimension
+    }
+    return min(CGFloat(value), maxDimensionLimit)
+  }
+
+  private func process(uri: String, maxDimension: CGFloat, requestId: String) throws -> [String: Any] {
+    guard #available(iOS 17.0, *) else {
+      throw StickerVisionError.unsupportedOS
+    }
+
+    let inputURL = try resolveURL(uri)
+    let (cgImage, exifOrientation) = try loadDownscaledImage(url: inputURL, maxDimension: maxDimension)
+
+    var ciImage = CIImage(cgImage: cgImage)
+      .oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
+
+    let handler = VNImageRequestHandler(ciImage: ciImage, options: [:])
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    registry.register(request, id: requestId)
+
+    do {
+      try handler.perform([request])
+    } catch {
+      registry.unregister(requestId)
+      throw Self.mapUnderlyingError(error)
+    }
+
+    guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
+      registry.unregister(requestId)
+      throw StickerVisionError.noSubjectFound
+    }
+
+    let maskBuffer: CVPixelBuffer
+    do {
+      maskBuffer = try observation.generateScaledMaskForImage(
+        forInstances: observation.allInstances,
+        from: handler
+      )
+    } catch {
+      registry.unregister(requestId)
+      throw Self.mapUnderlyingError(error)
+    }
+    registry.unregister(requestId)
+
+    let mask = CIImage(cvPixelBuffer: maskBuffer)
+    let filter = CIFilter.blendWithMask()
+    filter.inputImage = ciImage
+    filter.maskImage = mask
+    filter.backgroundImage = CIImage(color: .clear).cropped(to: ciImage.extent)
+
+    guard let output = filter.outputImage else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    let outputURL = try Self.makeOutputURL()
+    do {
+      try ciContext.writePNGRepresentation(
+        of: output,
+        to: outputURL,
+        format: .RGBA8,
+        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+        options: [:]
+      )
+    } catch {
+      throw StickerVisionError.encodeFailed
+    }
+
+    return [
+      "uri": outputURL.absoluteString,
+      "width": Int(output.extent.width),
+      "height": Int(output.extent.height)
+    ]
+  }
+
+  static func mapUnderlyingError(_ error: Error) -> Error {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError {
+      return StickerVisionError.canceled
+    }
+    return error
+  }
+
+  static func makeOutputURL() throws -> URL {
+    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    let dir = caches.appendingPathComponent("stickify-vision", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("cutout-\(UUID().uuidString).png")
+  }
+
+  private func resolveURL(_ uri: String) throws -> URL {
+    if uri.hasPrefix("file://"), let url = URL(string: uri) {
+      return url
+    }
+    if uri.hasPrefix("ph://") {
+      return try copyPhotoLibraryAsset(uri)
+    }
+    throw StickerVisionError.invalidInput
+  }
+
+  private func copyPhotoLibraryAsset(_ uri: String) throws -> URL {
+    let identifier = uri.replacingOccurrences(of: "ph://", with: "")
+    guard !identifier.isEmpty else {
+      throw StickerVisionError.invalidInput
+    }
+    let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+    guard let asset = fetch.firstObject else {
+      throw StickerVisionError.invalidInput
+    }
+    let resources = PHAssetResource.assetResources(for: asset)
+    guard let resource = resources.first(where: { $0.type == .photo }) ?? resources.first else {
+      throw StickerVisionError.invalidInput
+    }
+    let ext = resource.originalFilename.split(separator: ".").last.map(String.init) ?? "jpg"
+    let destination = FileManager.default.temporaryDirectory
+      .appendingPathComponent("stickify-import-\(UUID().uuidString).\(ext)")
+
+    var thrownError: Error?
+    let semaphore = DispatchSemaphore(value: 0)
+    PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+      guard status == .authorized || status == .limited else {
+        thrownError = StickerVisionError.invalidInput
+        semaphore.signal()
+        return
+      }
+      PHAssetResourceManager.default().writeData(
+        for: resource,
+        toFile: destination,
+        options: nil
+      ) { error in
+        thrownError = error
+        semaphore.signal()
+      }
+    }
+    semaphore.wait()
+
+    if let thrownError {
+      throw thrownError
+    }
+    return destination
+  }
+
+  private func loadDownscaledImage(url: URL, maxDimension: CGFloat) throws -> (CGImage, UInt32) {
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    let indexProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as Dictionary?
+    let pixelWidth = indexProps?[kCGImagePropertyPixelWidth] as? CGFloat ?? 0
+    let pixelHeight = indexProps?[kCGImagePropertyPixelHeight] as? CGFloat ?? 0
+    guard pixelWidth > 0 && pixelHeight > 0 else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    let orientation = (indexProps?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+
+    let longestSide = max(pixelWidth, pixelHeight)
+    let targetSize = min(longestSide, maxDimension)
+    let thumbnailOptions = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: false,
+      kCGImageSourceThumbnailMaxPixelSize: targetSize,
+      kCGImageSourceShouldCacheImmediately: true
+    ] as CFDictionary
+
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else {
+      throw StickerVisionError.decodeFailed
+    }
+    return (cgImage, orientation)
+  }
+}
