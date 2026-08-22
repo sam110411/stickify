@@ -21,7 +21,7 @@ export default function SettingsScreen() {
         <ThemedView type="backgroundElement" style={styles.card}>
           <Row label="Version" value={version} />
           <Separator />
-          <Row label="License" value="Open source (MIT)" />
+          <Row label="License" value="GPL-3.0" />
         </ThemedView>
 
         <ThemedText type="subtitle" themeColor="textSecondary" style={styles.groupLabel}>
