@@ -1,23 +1,18 @@
 {
   "expo": {
-    "name": "scaffold-tmp",
-    "slug": "scaffold-tmp",
-    "version": "1.0.0",
+    "name": "Stickify",
+    "slug": "stickify",
+    "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "scaffoldtmp",
+    "scheme": "stickify",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
-    },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.stickify.app",
+      "infoPlist": {
+        "LSMinimumSystemVersion": "17.0"
+      }
     },
     "web": {
       "output": "static",

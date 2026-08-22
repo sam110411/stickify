@@ -1,0 +1,98 @@
+# Builds an UNSIGNED device IPA suitable for re-signing with SideStore/AltStore/Sideloadly.
+#
+# Why not EAS? EAS Build always code-signs iOS device builds and requires Apple
+# Developer credentials (even for ad-hoc/internal distribution). SideStore needs
+# an unsigned IPA it can sign with the user's own Apple ID, so we archive with
+# code signing disabled on a macOS runner and zip the .app into a Payload IPA.
+#
+# Produces:
+#  - artifact "Stickify-unsigned-ipa" on every run
+#  - attached to the GitHub Release when triggered by pushing a tag v*
+
+name: build-ios-unsigned
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate native iOS project
+        run: npx expo prebuild -p ios --no-install
+
+      - name: Install CocoaPods
+        run: pod install --project-directory=ios
+
+      - name: Verify (typecheck + lint + tests)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+
+      - name: Archive without code signing
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace Stickify.xcworkspace \
+            -scheme Stickify \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath ../build/Stickify.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build/Stickify.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_PATH" ]; then echo "No .app found in archive"; exit 1; fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -qry Stickify-unsigned.ipa Payload
+          ls -lh Stickify-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stickify-unsigned-ipa
+          path: build/Stickify-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/Stickify-unsigned.ipa
