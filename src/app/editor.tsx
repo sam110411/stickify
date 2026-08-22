@@ -17,6 +17,7 @@ import { useTheme } from '@/hooks/use-theme';
 import {
   StickerVision,
   extractNativeMessage,
+  isBackgroundRemovalAvailable,
   parseVisionErrorCode,
 } from '@/modules/vision';
 
@@ -36,6 +37,7 @@ export default function EditorScreen() {
   const [cutoutUri, setCutoutUri] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [visionReady] = useState(isBackgroundRemovalAvailable);
   const requestRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -179,12 +181,11 @@ export default function EditorScreen() {
       </View>
 
       <View style={styles.controls}>
-        {!busy && !cutoutUri && sourceUri ? (
+        {!busy && !cutoutUri && sourceUri && visionReady ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Remove background"
             onPress={removeBackground}
-            disabled={!sourceUri}
             style={({ pressed }) => [
               styles.primaryButton,
               pressed && styles.pressed,
@@ -194,6 +195,12 @@ export default function EditorScreen() {
               Remove Background
             </ThemedText>
           </Pressable>
+        ) : null}
+
+        {!busy && !cutoutUri && !visionReady ? (
+          <ThemedText type="small" themeColor="textSecondary">
+            Background removal is not available in this build.
+          </ThemedText>
         ) : null}
 
         {!busy && cutoutUri ? (

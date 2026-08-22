@@ -18,7 +18,26 @@ type NativeStickerVisionModule = {
   cancel(requestId: string): Promise<boolean>;
 };
 
-const Native = requireNativeModule<NativeStickerVisionModule>('StickerVision');
+let cachedNativeModule: NativeStickerVisionModule | null | undefined;
+
+/**
+ * Returns the native module or null when it is not compiled into this build.
+ * Callers must degrade gracefully instead of crashing.
+ */
+export function getNativeVision(): NativeStickerVisionModule | null {
+  if (cachedNativeModule === undefined) {
+    try {
+      cachedNativeModule = requireNativeModule<NativeStickerVisionModule>('StickerVision');
+    } catch {
+      cachedNativeModule = null;
+    }
+  }
+  return cachedNativeModule;
+}
+
+export function isBackgroundRemovalAvailable(): boolean {
+  return getNativeVision() !== null;
+}
 
 /**
  * On-device background removal via Apple Vision (foreground-instance mask).
@@ -30,9 +49,17 @@ export const StickerVision = {
     uri: string,
     options?: { maxDimension?: number; requestId?: string }
   ): Promise<RemoveBackgroundResult> {
-    return Native.removeBackground(uri, options?.maxDimension ?? null, options?.requestId ?? null);
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.removeBackground(uri, options?.maxDimension ?? null, options?.requestId ?? null);
   },
   cancel(requestId: string): Promise<boolean> {
-    return Native.cancel(requestId);
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.resolve(false);
+    }
+    return native.cancel(requestId);
   },
 };

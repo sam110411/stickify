@@ -1,0 +1,8 @@
+{
+  "name": "sticker-vision",
+  "version": "0.2.1",
+  "description": "On-device background removal for Stickify using Apple Vision.",
+  "license": "GPL-3.0",
+  "author": "sam110411",
+  "homepage": "https://github.com/sam110411/stickify"
+}
