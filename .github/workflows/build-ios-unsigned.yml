@@ -21,6 +21,9 @@ concurrency:
   group: build-ios-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     # Expo SDK 57 / RN 0.86 require the Xcode 26 toolchain
