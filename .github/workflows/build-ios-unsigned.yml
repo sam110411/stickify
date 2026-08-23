@@ -84,6 +84,14 @@ jobs:
         run: |
           grep -nE "error:|fatal error|Compiling" build/archive.log | tail -40 || true
 
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-log
+          path: build/archive.log
+          if-no-files-found: ignore
+
       - name: Package unsigned IPA
         run: |
           set -euo pipefail

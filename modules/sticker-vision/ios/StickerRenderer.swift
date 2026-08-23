@@ -94,18 +94,27 @@ extension StickerVisionModule {
     }
 
     if options.shadowOpacity > 0 {
-      let dropShadow = CIFilter.dropShadow()
-      dropShadow.inputImage = composite
-      dropShadow.color = CIColor(red: 0, green: 0, blue: 0)
-      dropShadow.radius = canvasSide * CGFloat(options.shadowBlur)
-      dropShadow.opacity = Float(min(max(options.shadowOpacity, 0), 1))
-      dropShadow.offset = CIVector(
-        x: 0,
+      let blurRadius = canvasSide * CGFloat(options.shadowBlur)
+      let clampedOpacity = min(max(CGFloat(options.shadowOpacity), 0), 1)
+      let shadowSilhouette = composite.applyingFilter("CIColorMatrix", parameters: [
+        "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: clampedOpacity),
+        "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+      ])
+      let blurred: CIImage
+      if blurRadius > 0 {
+        blurred = shadowSilhouette.applyingGaussianBlur(sigma: Double(blurRadius))
+      } else {
+        blurred = shadowSilhouette
+      }
+      let offset = CGAffineTransform(
+        translationX: 0,
         y: -canvasSide * CGFloat(options.shadowBlur) * 0.5
       )
-      if let shadowed = dropShadow.outputImage {
-        composite = shadowed
-      }
+      let offsetShadow = blurred.transformed(by: offset)
+      composite = composite.composited(over: offsetShadow)
     }
 
     let output = composite.cropped(to: canvasRect)
