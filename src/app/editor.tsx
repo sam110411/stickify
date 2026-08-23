@@ -22,6 +22,7 @@ import {
   createDefaultEditableState,
   EditorHistory,
 } from '@/features/editor/editor-state';
+import { StickerRepository } from '@/db/sticker-repository';
 import { useTheme } from '@/hooks/use-theme';
 import {
   StickerVision,
@@ -241,6 +242,16 @@ export default function EditorScreen() {
         return;
       }
       const rendered = await StickerVision.renderSticker(options);
+      try {
+        await StickerRepository.saveSticker({
+          filePath: rendered.uri,
+          width: rendered.width || EXPORT_SIZE,
+          height: rendered.height || EXPORT_SIZE,
+          emojis: [],
+        });
+      } catch (repoErr) {
+        console.warn('[Editor] Failed to save sticker to local library:', repoErr);
+      }
       await MediaLibrary.Asset.create(rendered.uri);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSavedFlash(true);

@@ -109,6 +109,23 @@ public class StickerVisionModule: Module {
         }
       }
     }
+
+    AsyncFunction("exportToWhatsApp") { (options: WhatsAppExportOptions) -> Bool in
+      try await withCheckedThrowingContinuation { continuation in
+        workerQueue.async { [weak self] in
+          guard let self else {
+            continuation.resume(throwing: StickerVisionError.encodeFailed)
+            return
+          }
+          do {
+            let result = try self.performWhatsAppExport(options: options)
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
   }
 
   func performCrop(uri: String, x: Double, y: Double, width: Double, height: Double) throws -> [String: Any] {
@@ -338,4 +355,161 @@ public class StickerVisionModule: Module {
     }
     return (cgImage, orientation)
   }
+
+  func encodeToWebP(cgImage: CGImage, targetSize: CGSize = CGSize(width: 512, height: 512)) -> Data? {
+    let resizedCG: CGImage
+    if cgImage.width != Int(targetSize.width) || cgImage.height != Int(targetSize.height) {
+      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+      guard let ctx = CGContext(
+        data: nil,
+        width: Int(targetSize.width),
+        height: Int(targetSize.height),
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ) else {
+        return nil
+      }
+      ctx.interpolationQuality = .high
+      ctx.draw(cgImage, in: CGRect(origin: .zero, size: targetSize))
+      guard let scaled = ctx.makeImage() else { return nil }
+      resizedCG = scaled
+    } else {
+      resizedCG = cgImage
+    }
+
+    let webpUTI = "org.webmproject.webp" as CFString
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, webpUTI, 1, nil) else {
+      return nil
+    }
+
+    let options = [
+      kCGImageDestinationLossyCompressionQuality: 0.8 as CFNumber
+    ] as CFDictionary
+
+    CGImageDestinationAddImage(destination, resizedCG, options)
+    guard CGImageDestinationFinalize(destination) else {
+      return nil
+    }
+
+    return data as Data
+  }
+
+  func encodeTrayPNG(cgImage: CGImage) -> Data? {
+    let targetSize = CGSize(width: 96, height: 96)
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let ctx = CGContext(
+      data: nil,
+      width: 96,
+      height: 96,
+      bitsPerComponent: 8,
+      bytesPerRow: 0,
+      space: colorSpace,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+      return nil
+    }
+    ctx.interpolationQuality = .high
+    ctx.draw(cgImage, in: CGRect(origin: .zero, size: targetSize))
+    guard let scaled = ctx.makeImage() else { return nil }
+
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+      return nil
+    }
+    CGImageDestinationAddImage(destination, scaled, nil)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return data as Data
+  }
+
+  func performWhatsAppExport(options: WhatsAppExportOptions) throws -> Bool {
+    guard !options.stickerUris.isEmpty else {
+      throw StickerVisionError.invalidInput
+    }
+
+    var processedStickers: [[String: Any]] = []
+
+    for (index, uri) in options.stickerUris.enumerated() {
+      let sourceURL = try resolveURL(uri)
+      let (cgImage, exifOrientation) = try loadDownscaledImage(url: sourceURL, maxDimension: 1024)
+      let orientedImage = CIImage(cgImage: cgImage).oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
+      guard let renderedCG = ciContext.createCGImage(orientedImage, from: orientedImage.extent) else {
+        continue
+      }
+      guard let webpData = encodeToWebP(cgImage: renderedCG) else {
+        continue
+      }
+      let base64 = webpData.base64EncodedString()
+      let emojis = (options.stickerEmojis != nil && index < options.stickerEmojis!.count)
+        ? options.stickerEmojis![index]
+        : []
+      processedStickers.append([
+        "image_data": base64,
+        "emojis": emojis
+      ])
+    }
+
+    guard !processedStickers.isEmpty else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    // TRAY ICON: Use provided tray or first sticker
+    var trayBase64 = ""
+    if let trayUri = options.trayImageUri, !trayUri.isEmpty {
+      if let trayURL = try? resolveURL(trayUri),
+         let (trayCG, _) = try? loadDownscaledImage(url: trayURL, maxDimension: 512),
+         let trayData = encodeTrayPNG(cgImage: trayCG) {
+        trayBase64 = trayData.base64EncodedString()
+      }
+    }
+    if trayBase64.isEmpty {
+      if let firstURL = try? resolveURL(options.stickerUris[0]),
+         let (firstCG, _) = try? loadDownscaledImage(url: firstURL, maxDimension: 512),
+         let trayData = encodeTrayPNG(cgImage: firstCG) {
+        trayBase64 = trayData.base64EncodedString()
+      }
+    }
+
+    // SPOOFING: WhatsApp requires at least 3 stickers in a pack.
+    // Duplicate the first sticker so single stickers or 2-sticker packs import seamlessly.
+    while processedStickers.count < 3 {
+      processedStickers.append(processedStickers[0])
+    }
+    if processedStickers.count > 30 {
+      processedStickers = Array(processedStickers.prefix(30))
+    }
+
+    let packJSON: [String: Any] = [
+      "identifier": options.identifier,
+      "name": options.name,
+      "publisher": options.publisher,
+      "tray_image": trayBase64,
+      "image_data_version": "1",
+      "stickers": processedStickers
+    ]
+
+    let jsonData = try JSONSerialization.data(withJSONObject: packJSON, options: [])
+
+    DispatchQueue.main.async {
+      let pasteboard = UIPasteboard.general
+      pasteboard.setItems([["net.whatsapp.third-party.sticker-pack": jsonData]], options: [:])
+
+      if let url = URL(string: "whatsapp://stickerPack") {
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+      }
+    }
+
+    return true
+  }
+}
+
+struct WhatsAppExportOptions: Record {
+  @Field var identifier: String
+  @Field var name: String
+  @Field var publisher: String = "Stickify"
+  @Field var trayImageUri: String?
+  @Field var stickerUris: [String] = []
+  @Field var stickerEmojis: [[String]]?
 }

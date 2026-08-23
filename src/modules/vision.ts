@@ -32,6 +32,15 @@ export type CropRect = {
   height: number;
 };
 
+export type WhatsAppExportOptions = {
+  identifier: string;
+  name: string;
+  publisher?: string;
+  trayImageUri?: string;
+  stickerUris: string[];
+  stickerEmojis?: string[][];
+};
+
 type NativeStickerVisionModule = {
   removeBackground(
     uri: string,
@@ -47,6 +56,7 @@ type NativeStickerVisionModule = {
     width: number,
     height: number
   ): Promise<RemoveBackgroundResult>;
+  exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean>;
 };
 
 let cachedNativeModule: NativeStickerVisionModule | null | undefined;
@@ -106,5 +116,12 @@ export const StickerVision = {
       return Promise.reject(new Error('UNSUPPORTED_OS'));
     }
     return native.cropImage(uri, rect.x, rect.y, rect.width, rect.height);
+  },
+  exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.exportToWhatsApp(options);
   },
 };

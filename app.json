@@ -2,7 +2,7 @@
   "expo": {
     "name": "Stickify",
     "slug": "stickify",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "stickify",
@@ -13,7 +13,10 @@
       "infoPlist": {
         "LSMinimumSystemVersion": "17.0",
         "NSPhotoLibraryUsageDescription": "Allow Stickify to access your photos to import stickers.",
-        "NSPhotoLibraryAddUsageDescription": "Allow Stickify to save stickers to your photo library."
+        "NSPhotoLibraryAddUsageDescription": "Allow Stickify to save stickers to your photo library.",
+        "LSApplicationQueriesSchemes": [
+          "whatsapp"
+        ]
       }
     },
     "plugins": [
@@ -40,7 +43,8 @@
             "deploymentTarget": "17.0"
           }
         }
-      ]
+      ],
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true,
