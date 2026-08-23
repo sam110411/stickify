@@ -226,7 +226,7 @@ export default function HomeScreen() {
         )
       ) : packs.length === 0 ? (
         <EmptyState
-          symbol="square.stack.3d.up"
+          symbol="square.stack.fill"
           title="No sticker packs yet"
           message="Create a pack to bundle multiple stickers together and export to WhatsApp."
         />

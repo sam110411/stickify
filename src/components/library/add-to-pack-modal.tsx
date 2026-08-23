@@ -91,14 +91,14 @@ export function AddToPackModal({
                   onPress={() => handleSelect(item.id)}
                   style={({ pressed }) => [styles.packRow, pressed && styles.pressed]}>
                   <View style={styles.trayBox}>
-                    {item.trayImagePath || item.previewUris?.[0] ? (
+                    {item.trayImagePath || (item.previewUris && item.previewUris.length > 0 && item.previewUris[0]) ? (
                       <Image
-                        source={{ uri: item.trayImagePath || item.previewUris?.[0] }}
+                        source={{ uri: item.trayImagePath || item.previewUris![0] }}
                         contentFit="contain"
                         style={styles.trayImage}
                       />
                     ) : (
-                      <SymbolView name="square.stack.3d.up" size={18} tintColor="#8e8e93" />
+                      <SymbolView name="square.stack.fill" size={18} tintColor="#8e8e93" />
                     )}
                   </View>
                   <View style={styles.packInfo}>

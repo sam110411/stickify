@@ -183,28 +183,38 @@ export const StickerRepository = {
     const db = await getDatabase();
     const rows = await db.getAllAsync<PackDbRow>(`
       SELECT 
-        p.*,
+        p.id,
+        p.name,
+        p.author,
+        p.tray_image_path,
+        p.created_at,
+        p.updated_at,
         COUNT(s.id) AS sticker_count,
         GROUP_CONCAT(s.file_path) AS preview_uris
       FROM packs p
       LEFT JOIN stickers s ON s.pack_id = p.id
-      GROUP BY p.id
+      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.created_at, p.updated_at
       ORDER BY p.updated_at DESC
     `);
-    return rows.map(mapPackRow);
+    return Array.isArray(rows) ? rows.map(mapPackRow) : [];
   },
 
   async getPackById(id: string): Promise<PackRecord | null> {
     const db = await getDatabase();
     const row = await db.getFirstAsync<PackDbRow>(`
       SELECT 
-        p.*,
+        p.id,
+        p.name,
+        p.author,
+        p.tray_image_path,
+        p.created_at,
+        p.updated_at,
         COUNT(s.id) AS sticker_count,
         GROUP_CONCAT(s.file_path) AS preview_uris
       FROM packs p
       LEFT JOIN stickers s ON s.pack_id = p.id
       WHERE p.id = ?
-      GROUP BY p.id
+      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.created_at, p.updated_at
     `, [id]);
     return row ? mapPackRow(row) : null;
   },

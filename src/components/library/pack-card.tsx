@@ -18,7 +18,16 @@ export const PackCard = memo(function PackCard({
   onPress,
   onExportWhatsApp,
 }: Props) {
-  const previews = pack.previewUris?.slice(0, 4) || [];
+  const previews = Array.isArray(pack.previewUris)
+    ? pack.previewUris.filter((u) => typeof u === 'string' && u.length > 0).slice(0, 4)
+    : [];
+
+  const displayTrayUri =
+    typeof pack.trayImagePath === 'string' && pack.trayImagePath.length > 0
+      ? pack.trayImagePath
+      : previews.length > 0
+      ? previews[0]
+      : null;
 
   return (
     <Pressable
@@ -28,14 +37,14 @@ export const PackCard = memo(function PackCard({
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
       <View style={styles.header}>
         <View style={styles.trayBox}>
-          {pack.trayImagePath || previews[0] ? (
+          {displayTrayUri ? (
             <Image
-              source={{ uri: pack.trayImagePath || previews[0] }}
+              source={{ uri: displayTrayUri }}
               contentFit="contain"
               style={styles.trayImage}
             />
           ) : (
-            <SymbolView name="square.stack.3d.up.fill" size={24} tintColor="#8e8e93" />
+            <SymbolView name="square.stack.fill" size={22} tintColor="#8e8e93" />
           )}
         </View>
 
@@ -66,11 +75,13 @@ export const PackCard = memo(function PackCard({
 
       {previews.length > 0 && (
         <View style={styles.previewsRow}>
-          {previews.map((uri, i) => (
-            <View key={i} style={styles.previewThumb}>
-              <Image source={{ uri }} contentFit="contain" style={styles.thumbImage} />
-            </View>
-          ))}
+          {previews.map((uri, i) =>
+            uri ? (
+              <View key={i} style={styles.previewThumb}>
+                <Image source={{ uri }} contentFit="contain" style={styles.thumbImage} />
+              </View>
+            ) : null
+          )}
         </View>
       )}
     </Pressable>

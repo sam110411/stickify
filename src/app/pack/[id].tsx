@@ -200,14 +200,14 @@ export default function PackDetailScreen() {
 
       <View style={styles.packHeaderCard}>
         <View style={styles.trayBox}>
-          {pack?.trayImagePath || stickers[0]?.filePath ? (
+          {pack?.trayImagePath || (stickers.length > 0 && stickers[0]?.filePath) ? (
             <Image
-              source={{ uri: pack?.trayImagePath || stickers[0]?.filePath }}
+              source={{ uri: pack?.trayImagePath || stickers[0].filePath }}
               contentFit="contain"
               style={styles.trayImage}
             />
           ) : (
-            <SymbolView name="square.stack.3d.up.fill" size={28} tintColor="#8e8e93" />
+            <SymbolView name="square.stack.fill" size={26} tintColor="#8e8e93" />
           )}
         </View>
         <View style={styles.packHeaderInfo}>

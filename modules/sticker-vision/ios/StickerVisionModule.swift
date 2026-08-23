@@ -359,20 +359,26 @@ public class StickerVisionModule: Module {
 
   func encodeToWebP(cgImage: CGImage, targetSize: CGSize = CGSize(width: 512, height: 512)) -> Data? {
     let uiImage = UIImage(cgImage: cgImage)
-    let renderer = UIGraphicsImageRenderer(size: targetSize)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
     let scaledImage = renderer.image { _ in
       uiImage.draw(in: CGRect(origin: .zero, size: targetSize))
     }
     return SDImageWebPCoder.shared.encodedData(
       with: scaledImage,
       format: .webP,
-      options: [.encodeCompressionQuality: 0.8]
+      options: [.encodeCompressionQuality: 0.75]
     )
   }
 
   func encodeTrayPNG(cgImage: CGImage) -> Data? {
     let uiImage = UIImage(cgImage: cgImage)
-    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format)
     let scaledImage = renderer.image { _ in
       uiImage.draw(in: CGRect(origin: .zero, size: CGSize(width: 96, height: 96)))
     }
