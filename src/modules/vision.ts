@@ -18,8 +18,18 @@ export type RenderStickerOptions = {
   rotationRadians?: number;
   outlineWidth?: number;
   outlineColorHex?: string;
+  glowRadius?: number;
+  glowColorHex?: string;
+  glowOpacity?: number;
   shadowOpacity?: number;
   shadowBlur?: number;
+};
+
+export type CropRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 };
 
 type NativeStickerVisionModule = {
@@ -30,6 +40,13 @@ type NativeStickerVisionModule = {
   ): Promise<RemoveBackgroundResult>;
   cancel(requestId: string): Promise<boolean>;
   renderSticker(options: RenderStickerOptions): Promise<RemoveBackgroundResult>;
+  cropImage(
+    uri: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): Promise<RemoveBackgroundResult>;
 };
 
 let cachedNativeModule: NativeStickerVisionModule | null | undefined;
@@ -82,5 +99,12 @@ export const StickerVision = {
       return Promise.reject(new Error('UNSUPPORTED_OS'));
     }
     return native.renderSticker(options);
+  },
+  cropImage(uri: string, rect: CropRect): Promise<RemoveBackgroundResult> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.cropImage(uri, rect.x, rect.y, rect.width, rect.height);
   },
 };

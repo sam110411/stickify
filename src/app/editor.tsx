@@ -7,6 +7,7 @@ import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Checkerboard } from '@/components/checkerboard';
+import { CropModal } from '@/components/editor/crop-modal';
 import { EditorControls } from '@/components/editor/editor-controls';
 import { StickerCanvas } from '@/components/editor/sticker-canvas';
 import { ThemedText } from '@/components/themed-text';
@@ -37,7 +38,9 @@ export default function EditorScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ uri?: string }>();
-  const sourceUri = typeof params.uri === 'string' ? params.uri : undefined;
+  const initialSourceUri = typeof params.uri === 'string' ? params.uri : undefined;
+  const [sourceOverrideUri, setSourceOverrideUri] = useState<string | null>(null);
+  const sourceUri = sourceOverrideUri || initialSourceUri;
 
   const [cutoutUri, setCutoutUri] = useState<string | null>(null);
   const [useCutout, setUseCutout] = useState(true);
@@ -46,11 +49,10 @@ export default function EditorScreen() {
   const [savedFlash, setSavedFlash] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [visionReady] = useState(isBackgroundRemovalAvailable);
+  const [cropModalVisible, setCropModalVisible] = useState(false);
 
   const historyRef = useRef<EditorHistory>(new EditorHistory(createDefaultEditableState()));
-  const [editable, setEditable] = useState<EditableStickerState>(() =>
-    createDefaultEditableState()
-  );
+  const [editable, setEditable] = useState<EditableStickerState>(createDefaultEditableState);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
@@ -89,6 +91,9 @@ export default function EditorScreen() {
       rotationRadians: state.transform.rotation,
       outlineWidth: state.style.outlineWidth,
       outlineColorHex: state.style.outlineColor,
+      glowRadius: state.style.glowRadius,
+      glowColorHex: state.style.glowColor,
+      glowOpacity: state.style.glowOpacity,
       shadowOpacity: state.style.shadowOn ? state.style.shadowOpacity : 0,
       shadowBlur: state.style.shadowBlur,
     };
@@ -158,12 +163,23 @@ export default function EditorScreen() {
   const resetAll = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setCutoutUri(null);
+    setSourceOverrideUri(null);
     setUseCutout(true);
     historyRef.current.commit(createDefaultEditableState());
     setEditable(historyRef.current.current);
     syncHistoryFlags();
     setHistoryToken((n) => n + 1);
   }, [syncHistoryFlags]);
+
+  const handleCropApply = useCallback((croppedUri: string) => {
+    if (useCutout && cutoutUri) {
+      setCutoutUri(croppedUri);
+    } else {
+      setSourceOverrideUri(croppedUri);
+    }
+    setCropModalVisible(false);
+    setHistoryToken((n) => n + 1);
+  }, [useCutout, cutoutUri]);
 
   const toggleCutout = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -309,7 +325,7 @@ export default function EditorScreen() {
             ]}>
             <SymbolView
               name={useCutout ? 'arrow.uturn.backward' : 'sparkles'}
-              size={16}
+              size={17}
               tintColor={theme.text}
               weight="semibold"
             />
@@ -364,10 +380,20 @@ export default function EditorScreen() {
         onUndo={undo}
         onRedo={redo}
         onResetAll={resetAll}
+        onCrop={() => setCropModalVisible(true)}
         onSave={saveToPhotos}
       />
 
       <View style={[styles.footerSpacer, { paddingBottom: insets.bottom }]} />
+
+      {editTarget && (
+        <CropModal
+          visible={cropModalVisible}
+          imageUri={editTarget}
+          onApply={handleCropApply}
+          onCancel={() => setCropModalVisible(false)}
+        />
+      )}
     </View>
   );
 }

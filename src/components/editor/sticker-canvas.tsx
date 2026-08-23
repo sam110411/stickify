@@ -153,30 +153,80 @@ export function StickerCanvas({
       }
     : undefined;
 
-  const outlineStyle =
-    stickerStyle?.outlineWidth && stickerStyle.outlineWidth > 0
+  const glowStyle =
+    stickerStyle?.glowRadius && stickerStyle.glowRadius > 0
       ? {
-          shadowColor: stickerStyle.outlineColor || '#ffffff',
+          shadowColor: stickerStyle.glowColor || '#ffffff',
           shadowOffset: { width: 0, height: 0 },
-          shadowOpacity: 1,
-          shadowRadius: stickerStyle.outlineWidth * size * 0.7,
+          shadowOpacity: stickerStyle.glowOpacity ?? 0.85,
+          shadowRadius: stickerStyle.glowRadius * size * 0.9,
         }
       : undefined;
+
+  const outlineOffsets = (() => {
+    if (!stickerStyle?.outlineWidth || stickerStyle.outlineWidth <= 0) {
+      return [];
+    }
+    const r = (stickerStyle.outlineWidth * size) / 2;
+    const diag = r * 0.7071;
+    return [
+      { x: r, y: 0 },
+      { x: -r, y: 0 },
+      { x: 0, y: r },
+      { x: 0, y: -r },
+      { x: diag, y: diag },
+      { x: -diag, y: diag },
+      { x: diag, y: -diag },
+      { x: -diag, y: -diag },
+    ];
+  })();
 
   return (
     <View style={[styles.container, { width: size, height: size }, containerStyle]}>
       <GestureDetector gesture={gesture}>
         <View style={StyleSheet.absoluteFill}>
           <Animated.View style={[styles.layer, animatedStyle, shadowStyle]}>
-            <View style={[styles.layer, outlineStyle]}>
-              <Image
-                source={{ uri: imageUri }}
-                contentFit="contain"
-                style={styles.image}
-                priority="high"
-                cachePolicy="memory-disk"
-              />
-            </View>
+            {glowStyle && (
+              <View style={[styles.layer, glowStyle]}>
+                <Image
+                  source={{ uri: imageUri }}
+                  contentFit="contain"
+                  style={styles.image}
+                  priority="high"
+                  cachePolicy="memory-disk"
+                />
+              </View>
+            )}
+
+            {outlineOffsets.map((offset, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.layer,
+                  {
+                    shadowColor: stickerStyle?.outlineColor || '#ffffff',
+                    shadowOffset: { width: offset.x, height: offset.y },
+                    shadowOpacity: 1,
+                    shadowRadius: 0.5,
+                  },
+                ]}>
+                <Image
+                  source={{ uri: imageUri }}
+                  contentFit="contain"
+                  style={styles.image}
+                  priority="high"
+                  cachePolicy="memory-disk"
+                />
+              </View>
+            ))}
+
+            <Image
+              source={{ uri: imageUri }}
+              contentFit="contain"
+              style={styles.image}
+              priority="high"
+              cachePolicy="memory-disk"
+            />
           </Animated.View>
         </View>
       </GestureDetector>

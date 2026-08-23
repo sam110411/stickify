@@ -14,6 +14,9 @@ struct RenderStickerOptions: Record {
   @Field var rotationRadians: Double = 0
   @Field var outlineWidth: Double = 0
   @Field var outlineColorHex: String = "#ffffff"
+  @Field var glowRadius: Double = 0
+  @Field var glowColorHex: String = "#ffffff"
+  @Field var glowOpacity: Double = 0
   @Field var shadowOpacity: Double = 0
   @Field var shadowBlur: Double = 0
 }
@@ -92,6 +95,20 @@ extension StickerVisionModule {
           composite = placed.composited(over: outline)
         }
       }
+    }
+
+    if options.glowRadius > 0, let glowColor = Self.ciColor(fromHex: options.glowColorHex) {
+      let glowRadiusPx = canvasSide * CGFloat(options.glowRadius)
+      let clampedGlowOpacity = min(max(CGFloat(options.glowOpacity), 0), 1)
+      let glowSilhouette = placed.applyingFilter("CIColorMatrix", parameters: [
+        "inputRVector": CIVector(x: 0, y: 0, z: 0, w: glowColor.red),
+        "inputGVector": CIVector(x: 0, y: 0, z: 0, w: glowColor.green),
+        "inputBVector": CIVector(x: 0, y: 0, z: 0, w: glowColor.blue),
+        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: glowColor.alpha * clampedGlowOpacity),
+        "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+      ])
+      let blurredGlow = glowSilhouette.applyingGaussianBlur(sigma: Double(glowRadiusPx))
+      composite = composite.composited(over: blurredGlow)
     }
 
     if options.shadowOpacity > 0 {

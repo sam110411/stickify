@@ -1,5 +1,6 @@
 import { SymbolView } from 'expo-symbols';
 import Slider from '@react-native-community/slider';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
@@ -12,7 +13,7 @@ import type { StickerStyle } from '@/features/editor/editor-state';
 import { Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-const OUTLINE_COLORS = ['#ffffff', '#000000', '#ff375f', '#0a84ff', '#ffd60a'];
+const PALETTE_COLORS = ['#ffffff', '#000000', '#ff375f', '#0a84ff', '#ffd60a'];
 
 type Props = {
   style: StickerStyle;
@@ -24,6 +25,7 @@ type Props = {
   onUndo: () => void;
   onRedo: () => void;
   onResetAll: () => void;
+  onCrop: () => void;
   onSave: () => void;
 };
 
@@ -37,52 +39,134 @@ export function EditorControls({
   onUndo,
   onRedo,
   onResetAll,
+  onCrop,
   onSave,
 }: Props) {
   const theme = useTheme();
+  const [activeTab, setActiveTab] = useState<'outline' | 'glow'>('outline');
+
   const outlinePx = Math.round(style.outlineWidth * EXPORT_SIZE);
+  const glowPx = Math.round(style.glowRadius * EXPORT_SIZE);
 
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
-      <View style={styles.rowBetween}>
-        <ThemedText type="smallBold">Outline</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary">
-          {style.outlineWidth > 0 ? `${outlinePx} px` : 'Off'}
-        </ThemedText>
+      {/* Segmented Control: Outline | Glow */}
+      <View style={styles.segmentedContainer}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Outline effect"
+          onPress={() => setActiveTab('outline')}
+          style={[
+            styles.segmentButton,
+            activeTab === 'outline' && { backgroundColor: theme.backgroundSelected },
+          ]}>
+          <ThemedText
+            type="smallBold"
+            style={[activeTab !== 'outline' && { color: theme.textSecondary }]}>
+            Outline
+          </ThemedText>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Glow effect"
+          onPress={() => setActiveTab('glow')}
+          style={[
+            styles.segmentButton,
+            activeTab === 'glow' && { backgroundColor: theme.backgroundSelected },
+          ]}>
+          <ThemedText
+            type="smallBold"
+            style={[activeTab !== 'glow' && { color: theme.textSecondary }]}>
+            Glow
+          </ThemedText>
+        </Pressable>
       </View>
-      <View style={styles.colorRow}>
-        {OUTLINE_COLORS.map((color) => {
-          const selected = style.outlineColor.toLowerCase() === color;
-          return (
-            <Pressable
-              key={color}
-              accessibilityRole="button"
-              accessibilityLabel={`Outline color ${color}`}
-              onPress={() => {
-                onStylePreviewChange({ outlineColor: color });
-                onStyleCommit();
-              }}
-              style={[
-                styles.colorDot,
-                { backgroundColor: color, borderColor: theme.separator },
-                selected && { borderColor: theme.tint, borderWidth: 3 },
-              ]}
-            />
-          );
-        })}
-      </View>
-      <Slider
-        minimumValue={0}
-        maximumValue={EDITOR_LIMITS.outlineMax}
-        step={0.002}
-        value={style.outlineWidth}
-        onValueChange={(value) => onStylePreviewChange({ outlineWidth: value })}
-        onSlidingComplete={() => onStyleCommit()}
-        minimumTrackTintColor={theme.tint}
-        maximumTrackTintColor={theme.separator}
-        disabled={busy}
-        accessibilityLabel="Outline width"
-      />
+
+      {activeTab === 'outline' ? (
+        <>
+          <View style={styles.rowBetween}>
+            <ThemedText type="smallBold">Outline</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              {style.outlineWidth > 0 ? `${outlinePx} px` : 'Off'}
+            </ThemedText>
+          </View>
+          <View style={styles.colorRow}>
+            {PALETTE_COLORS.map((color) => {
+              const selected = style.outlineColor.toLowerCase() === color;
+              return (
+                <Pressable
+                  key={color}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Outline color ${color}`}
+                  onPress={() => {
+                    onStylePreviewChange({ outlineColor: color });
+                    onStyleCommit();
+                  }}
+                  style={[
+                    styles.colorDot,
+                    { backgroundColor: color, borderColor: theme.separator },
+                    selected && { borderColor: theme.tint, borderWidth: 3 },
+                  ]}
+                />
+              );
+            })}
+          </View>
+          <Slider
+            minimumValue={0}
+            maximumValue={EDITOR_LIMITS.outlineMax}
+            step={0.002}
+            value={style.outlineWidth}
+            onValueChange={(value) => onStylePreviewChange({ outlineWidth: value })}
+            onSlidingComplete={() => onStyleCommit()}
+            minimumTrackTintColor={theme.tint}
+            maximumTrackTintColor={theme.separator}
+            disabled={busy}
+            accessibilityLabel="Outline width"
+          />
+        </>
+      ) : (
+        <>
+          <View style={styles.rowBetween}>
+            <ThemedText type="smallBold">Glow</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              {style.glowRadius > 0 ? `${glowPx} px` : 'Off'}
+            </ThemedText>
+          </View>
+          <View style={styles.colorRow}>
+            {PALETTE_COLORS.map((color) => {
+              const selected = style.glowColor.toLowerCase() === color;
+              return (
+                <Pressable
+                  key={color}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Glow color ${color}`}
+                  onPress={() => {
+                    onStylePreviewChange({ glowColor: color });
+                    onStyleCommit();
+                  }}
+                  style={[
+                    styles.colorDot,
+                    { backgroundColor: color, borderColor: theme.separator },
+                    selected && { borderColor: theme.tint, borderWidth: 3 },
+                  ]}
+                />
+              );
+            })}
+          </View>
+          <Slider
+            minimumValue={0}
+            maximumValue={EDITOR_LIMITS.glowRadiusMax}
+            step={0.002}
+            value={style.glowRadius}
+            onValueChange={(value) => onStylePreviewChange({ glowRadius: value })}
+            onSlidingComplete={() => onStyleCommit()}
+            minimumTrackTintColor={theme.tint}
+            maximumTrackTintColor={theme.separator}
+            disabled={busy}
+            accessibilityLabel="Glow radius"
+          />
+        </>
+      )}
 
       <View style={[styles.rowBetween, styles.shadowRow]}>
         <ThemedText type="smallBold">Shadow</ThemedText>
@@ -110,6 +194,12 @@ export function EditorControls({
           label="Redo"
           disabled={!canRedo || busy}
           onPress={onRedo}
+        />
+        <ToolButton
+          symbol="crop"
+          label="Crop"
+          disabled={busy}
+          onPress={onCrop}
         />
         <ToolButton
           symbol="arrow.counterclockwise.circle"
@@ -175,11 +265,25 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: Radius.large,
     paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.three + Spacing.one,
+    paddingVertical: Spacing.two + Spacing.one,
     gap: Spacing.two,
     width: '100%',
     maxWidth: 360,
     alignSelf: 'center',
+  },
+  segmentedContainer: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(120, 120, 128, 0.15)',
+    borderRadius: Radius.medium,
+    padding: 3,
+    marginBottom: Spacing.one,
+  },
+  segmentButton: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: Radius.medium - 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   rowBetween: {
     flexDirection: 'row',
@@ -187,12 +291,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   shadowRow: {
-    marginTop: Spacing.one,
+    marginTop: 2,
   },
   colorRow: {
     flexDirection: 'row',
     gap: Spacing.two + Spacing.one,
-    marginVertical: Spacing.one,
+    marginVertical: 2,
   },
   colorDot: {
     width: 30,
@@ -203,12 +307,12 @@ const styles = StyleSheet.create({
   toolsRow: {
     flexDirection: 'row',
     justifyContent: 'space-evenly',
-    marginTop: Spacing.one,
+    marginTop: 2,
   },
   tool: {
     alignItems: 'center',
     gap: 2,
-    minWidth: 56,
+    minWidth: 50,
   },
   saveButton: {
     flexDirection: 'row',
@@ -218,7 +322,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ff375f',
     borderRadius: 999,
     paddingVertical: 13,
-    marginTop: Spacing.two,
+    marginTop: Spacing.one,
   },
   pressed: {
     opacity: 0.55,

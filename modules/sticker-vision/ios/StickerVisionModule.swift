@@ -92,6 +92,79 @@ public class StickerVisionModule: Module {
         }
       }
     }
+
+    AsyncFunction("cropImage") { (uri: String, x: Double, y: Double, width: Double, height: Double) -> [String: Any] in
+      try await withCheckedThrowingContinuation { continuation in
+        workerQueue.async { [weak self] in
+          guard let self else {
+            continuation.resume(throwing: StickerVisionError.encodeFailed)
+            return
+          }
+          do {
+            let result = try self.performCrop(uri: uri, x: x, y: y, width: width, height: height)
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+  }
+
+  func performCrop(uri: String, x: Double, y: Double, width: Double, height: Double) throws -> [String: Any] {
+    let sourceURL = try resolveURL(uri)
+    let (cgImage, exifOrientation) = try loadDownscaledImage(
+      url: sourceURL,
+      maxDimension: StickerVisionModule.maxDimensionLimit
+    )
+
+    let image = CIImage(cgImage: cgImage)
+      .oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
+
+    let extent = image.extent
+    guard extent.width > 0 && extent.height > 0 else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    let clampX = min(max(CGFloat(x), 0), 1)
+    let clampY = min(max(CGFloat(y), 0), 1)
+    let clampW = min(max(CGFloat(width), 0.01), 1 - clampX)
+    let clampH = min(max(CGFloat(height), 0.01), 1 - clampY)
+
+    let pixelX = extent.origin.x + clampX * extent.width
+    let pixelY = extent.origin.y + (1 - clampY - clampH) * extent.height
+    let pixelW = clampW * extent.width
+    let pixelH = clampH * extent.height
+
+    let cropRect = CGRect(x: pixelX, y: pixelY, width: pixelW, height: pixelH)
+    let cropped = image.cropped(to: cropRect)
+      .transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+
+    let outputURL = try Self.makeCropOutputURL()
+    do {
+      try ciContext.writePNGRepresentation(
+        of: cropped,
+        to: outputURL,
+        format: .RGBA8,
+        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+        options: [:]
+      )
+    } catch {
+      throw StickerVisionError.encodeFailed
+    }
+
+    return [
+      "uri": outputURL.absoluteString,
+      "width": Int(pixelW),
+      "height": Int(pixelH),
+    ]
+  }
+
+  static func makeCropOutputURL() throws -> URL {
+    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    let dir = caches.appendingPathComponent("stickify-crops", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("crop-\(UUID().uuidString).png")
   }
 
   static func clampDimension(_ value: Double?) -> CGFloat {

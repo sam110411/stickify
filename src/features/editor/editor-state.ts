@@ -12,6 +12,10 @@ export interface StickerStyle {
   /** Outline stroke width as a fraction of the output canvas side (0 disables). */
   outlineWidth: number;
   outlineColor: string;
+  /** Soft glow radius as a fraction of the output canvas side (0 disables). */
+  glowRadius: number;
+  glowColor: string;
+  glowOpacity: number;
   shadowOn: boolean;
   shadowOpacity: number;
   shadowBlur: number;
@@ -27,6 +31,7 @@ export const EDITOR_LIMITS = {
   scaleMax: 5,
   offsetMax: 1,
   outlineMax: 0.08,
+  glowRadiusMax: 0.08,
   shadowBlurMax: 0.06,
 } as const;
 
@@ -39,6 +44,9 @@ export function createDefaultEditableState(): EditableStickerState {
     style: {
       outlineWidth: 0,
       outlineColor: '#ffffff',
+      glowRadius: 0,
+      glowColor: '#ffffff',
+      glowOpacity: 0.85,
       shadowOn: false,
       shadowOpacity: 0.45,
       shadowBlur: 0.02,
@@ -70,6 +78,11 @@ export function clampStyle(style: StickerStyle): StickerStyle {
     outlineColor: /^#[0-9a-fA-F]{6}$/.test(style.outlineColor)
       ? style.outlineColor.toLowerCase()
       : '#ffffff',
+    glowRadius: clamp(style.glowRadius, 0, EDITOR_LIMITS.glowRadiusMax),
+    glowColor: /^#[0-9a-fA-F]{6}$/.test(style.glowColor)
+      ? style.glowColor.toLowerCase()
+      : '#ffffff',
+    glowOpacity: clamp(style.glowOpacity, 0, 1),
     shadowOn: Boolean(style.shadowOn),
     shadowOpacity: clamp(style.shadowOpacity, 0, 1),
     shadowBlur: clamp(style.shadowBlur, 0, EDITOR_LIMITS.shadowBlurMax),

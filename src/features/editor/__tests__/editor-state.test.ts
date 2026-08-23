@@ -25,16 +25,22 @@ describe('clampTransform', () => {
 });
 
 describe('clampStyle', () => {
-  it('clamps widths and blur', () => {
+  it('clamps widths, glow, and blur', () => {
     const result = clampStyle({
       outlineWidth: 5,
       outlineColor: '#FF375F',
+      glowRadius: 5,
+      glowColor: '#0A84FF',
+      glowOpacity: 2,
       shadowOn: true,
       shadowOpacity: 2,
       shadowBlur: 9,
     });
     expect(result.outlineWidth).toBe(EDITOR_LIMITS.outlineMax);
     expect(result.outlineColor).toBe('#ff375f');
+    expect(result.glowRadius).toBe(EDITOR_LIMITS.glowRadiusMax);
+    expect(result.glowColor).toBe('#0a84ff');
+    expect(result.glowOpacity).toBe(1);
     expect(result.shadowOpacity).toBe(1);
     expect(result.shadowBlur).toBe(EDITOR_LIMITS.shadowBlurMax);
   });
@@ -43,11 +49,15 @@ describe('clampStyle', () => {
     const result = clampStyle({
       outlineWidth: 0,
       outlineColor: 'red',
+      glowRadius: 0,
+      glowColor: 'invalid',
+      glowOpacity: 0.5,
       shadowOn: false,
       shadowOpacity: 0,
       shadowBlur: 0,
     });
     expect(result.outlineColor).toBe('#ffffff');
+    expect(result.glowColor).toBe('#ffffff');
   });
 });
 
