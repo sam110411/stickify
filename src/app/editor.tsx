@@ -39,11 +39,9 @@ export default function EditorScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ uri?: string }>();
   const initialSourceUri = typeof params.uri === 'string' ? params.uri : undefined;
-  const [sourceOverrideUri, setSourceOverrideUri] = useState<string | null>(null);
-  const sourceUri = sourceOverrideUri || initialSourceUri;
+  const [activeImageUri, setActiveImageUri] = useState<string | undefined>(initialSourceUri);
+  const [isCutout, setIsCutout] = useState(false);
 
-  const [cutoutUri, setCutoutUri] = useState<string | null>(null);
-  const [useCutout, setUseCutout] = useState(true);
   const [busyRemoving, setBusyRemoving] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -57,10 +55,10 @@ export default function EditorScreen() {
   const [canRedo, setCanRedo] = useState(false);
 
   useEffect(() => {
-    if (!sourceUri) {
+    if (!initialSourceUri) {
       router.replace('/(tabs)');
     }
-  }, [sourceUri, router]);
+  }, [initialSourceUri, router]);
 
   useEffect(() => {
     const history = historyRef.current;
@@ -76,14 +74,12 @@ export default function EditorScreen() {
     setCanRedo(historyRef.current.canRedo);
   }, []);
 
-  const editTarget = (useCutout && cutoutUri) ? cutoutUri : sourceUri;
-
   const renderOptions = useCallback((state: EditableStickerState, size: number) => {
-    if (!editTarget) {
+    if (!activeImageUri) {
       return null;
     }
     return {
-      uri: editTarget,
+      uri: activeImageUri,
       size,
       translationX: state.transform.tx,
       translationYDown: state.transform.ty,
@@ -97,7 +93,7 @@ export default function EditorScreen() {
       shadowOpacity: state.style.shadowOn ? state.style.shadowOpacity : 0,
       shadowBlur: state.style.shadowBlur,
     };
-  }, [editTarget]);
+  }, [activeImageUri]);
 
   const applyLiveChange = useCallback(
     (next: EditableStickerState) => {
@@ -162,32 +158,22 @@ export default function EditorScreen() {
 
   const resetAll = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setCutoutUri(null);
-    setSourceOverrideUri(null);
-    setUseCutout(true);
+    setActiveImageUri(initialSourceUri);
+    setIsCutout(false);
     historyRef.current.commit(createDefaultEditableState());
     setEditable(historyRef.current.current);
     syncHistoryFlags();
     setHistoryToken((n) => n + 1);
-  }, [syncHistoryFlags]);
+  }, [initialSourceUri, syncHistoryFlags]);
 
   const handleCropApply = useCallback((croppedUri: string) => {
-    if (useCutout && cutoutUri) {
-      setCutoutUri(croppedUri);
-    } else {
-      setSourceOverrideUri(croppedUri);
-    }
+    setActiveImageUri(croppedUri);
     setCropModalVisible(false);
     setHistoryToken((n) => n + 1);
-  }, [useCutout, cutoutUri]);
-
-  const toggleCutout = useCallback(async () => {
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setUseCutout((prev) => !prev);
   }, []);
 
   const removeBackground = useCallback(async () => {
-    if (busyRemoving || !sourceUri || !visionReady) {
+    if (busyRemoving || !activeImageUri || !visionReady) {
       return;
     }
     const requestId = `bg-${Date.now()}`;
@@ -196,10 +182,11 @@ export default function EditorScreen() {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     try {
-      const result = await StickerVision.removeBackground(sourceUri, { requestId });
+      const result = await StickerVision.removeBackground(activeImageUri, { requestId });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setCutoutUri(result.uri);
-      setUseCutout(true);
+      setActiveImageUri(result.uri);
+      setIsCutout(true);
+      setHistoryToken((n) => n + 1);
     } catch (error) {
       const code = parseVisionErrorCode(extractNativeMessage(error));
       if (code !== 'CANCELED') {
@@ -215,10 +202,10 @@ export default function EditorScreen() {
     } finally {
       setBusyRemoving(false);
     }
-  }, [busyRemoving, sourceUri, visionReady]);
+  }, [busyRemoving, activeImageUri, visionReady]);
 
   const saveToPhotos = useCallback(async () => {
-    if (busySaving || !editTarget) {
+    if (busySaving || !activeImageUri) {
       return;
     }
     setBusySaving(true);
@@ -259,7 +246,7 @@ export default function EditorScreen() {
     } finally {
       setBusySaving(false);
     }
-  }, [busySaving, editTarget, renderOptions]);
+  }, [busySaving, activeImageUri, renderOptions]);
 
   const close = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -295,10 +282,10 @@ export default function EditorScreen() {
             cell={16}
             style={{ borderRadius: 20, overflow: 'hidden', position: 'absolute' }}
           />
-          {editTarget ? (
+          {activeImageUri ? (
             <StickerCanvas
               key={historyToken}
-              imageUri={editTarget}
+              imageUri={activeImageUri}
               transform={editable.transform}
               style={editable.style}
               size={CANVAS_SIDE}
@@ -314,46 +301,28 @@ export default function EditorScreen() {
           )}
         </View>
 
-        {cutoutUri ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={useCutout ? 'Show original photo' : 'Use cutout'}
-            onPress={toggleCutout}
-            style={({ pressed }) => [
-              styles.secondaryButton,
-              pressed && styles.pressed,
-            ]}>
-            <SymbolView
-              name={useCutout ? 'arrow.uturn.backward' : 'sparkles'}
-              size={17}
-              tintColor={theme.text}
-              weight="semibold"
-            />
-            <ThemedText type="smallBold">
-              {useCutout ? 'Revert to Original' : 'Use Cutout'}
-            </ThemedText>
-          </Pressable>
-        ) : sourceUri && visionReady ? (
+        {visionReady && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Remove background"
             onPress={removeBackground}
-            disabled={busyRemoving}
+            disabled={busyRemoving || isCutout}
             style={({ pressed }) => [
               styles.secondaryButton,
+              isCutout && { opacity: 0.6 },
               pressed && styles.pressed,
             ]}>
             <SymbolView
-              name="person.and.background.dotted"
+              name={isCutout ? 'checkmark.circle.fill' : 'person.and.background.dotted'}
               size={17}
-              tintColor={theme.text}
+              tintColor={isCutout ? '#30d158' : theme.text}
               weight="semibold"
             />
             <ThemedText type="smallBold">
-              {busyRemoving ? 'Removing background…' : 'Remove Background'}
+              {busyRemoving ? 'Removing background…' : isCutout ? 'Background Removed' : 'Remove Background'}
             </ThemedText>
           </Pressable>
-        ) : null}
+        )}
 
         {errorText ? (
           <ThemedText type="small" style={{ color: SYSTEM_ERROR_RED }}>
@@ -386,10 +355,10 @@ export default function EditorScreen() {
 
       <View style={[styles.footerSpacer, { paddingBottom: insets.bottom }]} />
 
-      {editTarget && (
+      {activeImageUri && (
         <CropModal
           visible={cropModalVisible}
-          imageUri={editTarget}
+          imageUri={activeImageUri}
           onApply={handleCropApply}
           onCancel={() => setCropModalVisible(false)}
         />
