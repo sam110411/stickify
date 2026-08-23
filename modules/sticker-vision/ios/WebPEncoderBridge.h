@@ -8,9 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSData *)encodeCGImage:(CGImageRef)image
                            quality:(float)quality
                        targetWidth:(int)width
-                      targetHeight:(int)height;
+                      targetHeight:(int)height NS_SWIFT_NAME(encode(image:quality:targetWidth:targetHeight:));
 
-+ (nullable NSData *)encodeTrayPNG:(CGImageRef)image;
++ (nullable NSData *)encodeTrayPNG:(CGImageRef)image NS_SWIFT_NAME(encodeTrayPNG(image:));
 
 @end
 

@@ -357,8 +357,8 @@ public class StickerVisionModule: Module {
   }
 
   func encodeToWebP(cgImage: CGImage, targetSize: CGSize = CGSize(width: 512, height: 512)) -> Data? {
-    return WebPEncoderBridge.encodeCGImage(
-      cgImage,
+    return WebPEncoderBridge.encode(
+      image: cgImage,
       quality: 80,
       targetWidth: Int32(targetSize.width),
       targetHeight: Int32(targetSize.height)
@@ -366,7 +366,7 @@ public class StickerVisionModule: Module {
   }
 
   func encodeTrayPNG(cgImage: CGImage) -> Data? {
-    return WebPEncoderBridge.encodeTrayPNG(cgImage)
+    return WebPEncoderBridge.encodeTrayPNG(image: cgImage)
   }
 
   func performWhatsAppExport(options: WhatsAppExportOptions) throws -> Bool {
