@@ -25,6 +25,13 @@
         }
       ],
       [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Allow Stickify to save your stickers to your photo library.",
+          "photoPermission": false
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "ios": {
@@ -38,5 +45,5 @@
       "reactCompiler": true
     }
   },
-  "version": "0.2.2"
+  "version": "0.3.0"
 }

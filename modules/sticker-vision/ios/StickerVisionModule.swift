@@ -43,8 +43,8 @@ public class StickerVisionModule: Module {
   static let defaultMaxDimension: CGFloat = 2048
 
   private let registry = RequestRegistry()
-  private let processingQueue = DispatchQueue(label: "app.stickify.vision", qos: .userInitiated)
-  private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+  let workerQueue = DispatchQueue(label: "app.stickify.vision", qos: .userInitiated)
+  lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
 
   public func definition() -> ModuleDefinition {
     Name("StickerVision")
@@ -52,7 +52,7 @@ public class StickerVisionModule: Module {
     AsyncFunction("removeBackground") { (uri: String, maxDimension: Double?, requestId: String?) -> [String: Any] in
       let effectiveRequestId = requestId ?? UUID().uuidString
       return try await withCheckedThrowingContinuation { continuation in
-        processingQueue.async { [weak self] in
+        workerQueue.async { [weak self] in
           guard let self else {
             continuation.resume(throwing: StickerVisionError.decodeFailed)
             return
@@ -74,6 +74,23 @@ public class StickerVisionModule: Module {
 
     AsyncFunction("cancel") { (requestId: String) -> Bool in
       registry.cancel(requestId)
+    }
+
+    AsyncFunction("renderSticker") { (options: RenderStickerOptions) -> [String: Any] in
+      try await withCheckedThrowingContinuation { continuation in
+        workerQueue.async { [weak self] in
+          guard let self else {
+            continuation.resume(throwing: StickerVisionError.encodeFailed)
+            return
+          }
+          do {
+            let result = try self.performRender(options: options)
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
     }
   }
 
@@ -168,7 +185,7 @@ public class StickerVisionModule: Module {
     return dir.appendingPathComponent("cutout-\(UUID().uuidString).png")
   }
 
-  private func resolveURL(_ uri: String) throws -> URL {
+  func resolveURL(_ uri: String) throws -> URL {
     if uri.hasPrefix("file://"), let url = URL(string: uri) {
       return url
     }
@@ -220,7 +237,7 @@ public class StickerVisionModule: Module {
     return destination
   }
 
-  private func loadDownscaledImage(url: URL, maxDimension: CGFloat) throws -> (CGImage, UInt32) {
+  func loadDownscaledImage(url: URL, maxDimension: CGFloat) throws -> (CGImage, UInt32) {
     let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
       throw StickerVisionError.decodeFailed

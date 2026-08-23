@@ -9,6 +9,19 @@ export type RemoveBackgroundResult = {
   height: number;
 };
 
+export type RenderStickerOptions = {
+  uri: string;
+  size?: number;
+  translationX?: number;
+  translationYDown?: number;
+  scale?: number;
+  rotationRadians?: number;
+  outlineWidth?: number;
+  outlineColorHex?: string;
+  shadowOpacity?: number;
+  shadowBlur?: number;
+};
+
 type NativeStickerVisionModule = {
   removeBackground(
     uri: string,
@@ -16,6 +29,7 @@ type NativeStickerVisionModule = {
     requestId?: string | null
   ): Promise<RemoveBackgroundResult>;
   cancel(requestId: string): Promise<boolean>;
+  renderSticker(options: RenderStickerOptions): Promise<RemoveBackgroundResult>;
 };
 
 let cachedNativeModule: NativeStickerVisionModule | null | undefined;
@@ -61,5 +75,12 @@ export const StickerVision = {
       return Promise.resolve(false);
     }
     return native.cancel(requestId);
+  },
+  renderSticker(options: RenderStickerOptions): Promise<RemoveBackgroundResult> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.renderSticker(options);
   },
 };
