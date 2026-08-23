@@ -39,8 +39,8 @@ export default function EditorScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ uri?: string }>();
   const initialSourceUri = typeof params.uri === 'string' ? params.uri : undefined;
-  const [activeImageUri, setActiveImageUri] = useState<string | undefined>(initialSourceUri);
-  const [isCutout, setIsCutout] = useState(false);
+  const [sourceImageUri, setSourceImageUri] = useState<string | undefined>(initialSourceUri);
+  const [cutoutUri, setCutoutUri] = useState<string | null>(null);
 
   const [busyRemoving, setBusyRemoving] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
@@ -53,6 +53,8 @@ export default function EditorScreen() {
   const [editable, setEditable] = useState<EditableStickerState>(createDefaultEditableState);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+
+  const activeImageUri = cutoutUri || sourceImageUri;
 
   useEffect(() => {
     if (!initialSourceUri) {
@@ -158,22 +160,33 @@ export default function EditorScreen() {
 
   const resetAll = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setActiveImageUri(initialSourceUri);
-    setIsCutout(false);
+    setSourceImageUri(initialSourceUri);
+    setCutoutUri(null);
     historyRef.current.commit(createDefaultEditableState());
     setEditable(historyRef.current.current);
     syncHistoryFlags();
     setHistoryToken((n) => n + 1);
   }, [initialSourceUri, syncHistoryFlags]);
 
-  const handleCropApply = useCallback((croppedUri: string) => {
-    setActiveImageUri(croppedUri);
-    setCropModalVisible(false);
+  const revertToOriginal = useCallback(async () => {
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCutoutUri(null);
     setHistoryToken((n) => n + 1);
   }, []);
 
+  const handleCropApply = useCallback((croppedUri: string) => {
+    if (cutoutUri) {
+      setCutoutUri(croppedUri);
+    } else {
+      setSourceImageUri(croppedUri);
+    }
+    setCropModalVisible(false);
+    setHistoryToken((n) => n + 1);
+  }, [cutoutUri]);
+
   const removeBackground = useCallback(async () => {
-    if (busyRemoving || !activeImageUri || !visionReady) {
+    const target = sourceImageUri;
+    if (busyRemoving || !target || !visionReady) {
       return;
     }
     const requestId = `bg-${Date.now()}`;
@@ -182,10 +195,9 @@ export default function EditorScreen() {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     try {
-      const result = await StickerVision.removeBackground(activeImageUri, { requestId });
+      const result = await StickerVision.removeBackground(target, { requestId });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setActiveImageUri(result.uri);
-      setIsCutout(true);
+      setCutoutUri(result.uri);
       setHistoryToken((n) => n + 1);
     } catch (error) {
       const code = parseVisionErrorCode(extractNativeMessage(error));
@@ -202,7 +214,7 @@ export default function EditorScreen() {
     } finally {
       setBusyRemoving(false);
     }
-  }, [busyRemoving, activeImageUri, visionReady]);
+  }, [busyRemoving, sourceImageUri, visionReady]);
 
   const saveToPhotos = useCallback(async () => {
     if (busySaving || !activeImageUri) {
@@ -301,28 +313,44 @@ export default function EditorScreen() {
           )}
         </View>
 
-        {visionReady && (
+        {cutoutUri ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Revert to original"
+            onPress={revertToOriginal}
+            style={({ pressed }) => [
+              styles.secondaryButton,
+              pressed && styles.pressed,
+            ]}>
+            <SymbolView
+              name="arrow.uturn.backward"
+              size={17}
+              tintColor={theme.text}
+              weight="semibold"
+            />
+            <ThemedText type="smallBold">Revert to Original</ThemedText>
+          </Pressable>
+        ) : visionReady && sourceImageUri ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Remove background"
             onPress={removeBackground}
-            disabled={busyRemoving || isCutout}
+            disabled={busyRemoving}
             style={({ pressed }) => [
               styles.secondaryButton,
-              isCutout && { opacity: 0.6 },
               pressed && styles.pressed,
             ]}>
             <SymbolView
-              name={isCutout ? 'checkmark.circle.fill' : 'person.and.background.dotted'}
+              name="person.and.background.dotted"
               size={17}
-              tintColor={isCutout ? '#30d158' : theme.text}
+              tintColor={theme.text}
               weight="semibold"
             />
             <ThemedText type="smallBold">
-              {busyRemoving ? 'Removing background…' : isCutout ? 'Background Removed' : 'Remove Background'}
+              {busyRemoving ? 'Removing background…' : 'Remove Background'}
             </ThemedText>
           </Pressable>
-        )}
+        ) : null}
 
         {errorText ? (
           <ThemedText type="small" style={{ color: SYSTEM_ERROR_RED }}>
