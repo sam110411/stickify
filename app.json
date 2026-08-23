@@ -2,7 +2,7 @@
   "expo": {
     "name": "Stickify",
     "slug": "stickify",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "stickify",
@@ -11,7 +11,9 @@
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.stickify.app",
       "infoPlist": {
-        "LSMinimumSystemVersion": "17.0"
+        "LSMinimumSystemVersion": "17.0",
+        "NSPhotoLibraryUsageDescription": "Allow Stickify to access your photos to import stickers.",
+        "NSPhotoLibraryAddUsageDescription": "Allow Stickify to save stickers to your photo library."
       }
     },
     "plugins": [
@@ -27,8 +29,8 @@
       [
         "expo-media-library",
         {
-          "savePhotosPermission": "Allow Stickify to save your stickers to your photo library.",
-          "photoPermission": false
+          "photosPermission": "Allow Stickify to access your photos to import stickers.",
+          "savePhotosPermission": "Allow Stickify to save stickers to your photo library."
         }
       ],
       [
@@ -44,6 +46,5 @@
       "typedRoutes": true,
       "reactCompiler": true
     }
-  },
-  "version": "0.3.0"
+  }
 }

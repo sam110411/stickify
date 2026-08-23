@@ -192,7 +192,13 @@ public class StickerVisionModule: Module {
     if uri.hasPrefix("ph://") {
       return try copyPhotoLibraryAsset(uri)
     }
-    throw StickerVisionError.invalidInput
+    if FileManager.default.fileExists(atPath: uri) {
+      return URL(fileURLWithPath: uri)
+    }
+    if let url = URL(string: uri), url.scheme != nil {
+      return url
+    }
+    return URL(fileURLWithPath: uri)
   }
 
   private func copyPhotoLibraryAsset(_ uri: String) throws -> URL {
@@ -214,20 +220,13 @@ public class StickerVisionModule: Module {
 
     var thrownError: Error?
     let semaphore = DispatchSemaphore(value: 0)
-    PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-      guard status == .authorized || status == .limited else {
-        thrownError = StickerVisionError.invalidInput
-        semaphore.signal()
-        return
-      }
-      PHAssetResourceManager.default().writeData(
-        for: resource,
-        toFile: destination,
-        options: nil
-      ) { error in
-        thrownError = error
-        semaphore.signal()
-      }
+    PHAssetResourceManager.default().writeData(
+      for: resource,
+      toFile: destination,
+      options: nil
+    ) { error in
+      thrownError = error
+      semaphore.signal()
     }
     semaphore.wait()
 

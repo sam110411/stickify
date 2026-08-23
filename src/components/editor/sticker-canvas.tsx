@@ -7,138 +7,167 @@ import Animated, {
   useSharedValue,
 } from 'react-native-reanimated';
 
-import { EDITOR_LIMITS } from '@/features/editor/editor-state';
-
-export interface GestureDelta {
-  tx: number;
-  ty: number;
-  scale: number;
-  rotation: number;
-}
+import {
+  EDITOR_LIMITS,
+  type StickerStyle,
+  type StickerTransform,
+} from '@/features/editor/editor-state';
 
 type Props = {
   imageUri: string;
+  transform: StickerTransform;
+  style?: StickerStyle;
   size?: number;
   interactive?: boolean;
   onInteractStart?: () => void;
   onInteractEnd?: () => void;
-  onCommit?: (delta: GestureDelta) => void;
-  style?: ViewStyle;
+  onCommit?: (transform: StickerTransform) => void;
+  containerStyle?: ViewStyle;
 };
 
 /**
- * Live sticker preview. While the native renderer is idle this applies local
- * gesture deltas on top of the last rendered frame; committed deltas are
- * baked into the next render. Parents reset local deltas by changing `key`.
+ * Live sticker canvas. Renders the full-resolution source image directly
+ * with GPU-accelerated Reanimated transforms and full-canvas gesture detection.
  */
 export function StickerCanvas({
   imageUri,
+  transform,
+  style: stickerStyle,
   size = 320,
   interactive = true,
   onInteractStart,
   onInteractEnd,
   onCommit,
-  style,
+  containerStyle,
 }: Props) {
-  const tx = useSharedValue(0);
-  const ty = useSharedValue(0);
-  const scaleV = useSharedValue(1);
-  const rotV = useSharedValue(0);
+  const deltaTx = useSharedValue(0);
+  const deltaTy = useSharedValue(0);
+  const deltaScale = useSharedValue(1);
+  const deltaRot = useSharedValue(0);
+  const activeGestures = useSharedValue(0);
 
-  const panBaseX = useSharedValue(0);
-  const panBaseY = useSharedValue(0);
-  const pinchBase = useSharedValue(1);
-  const rotBase = useSharedValue(0);
-  const activeCount = useSharedValue(0);
+  const baseTx = transform.tx * size;
+  const baseTy = transform.ty * size;
+  const baseScale = transform.scale;
+  const baseRot = transform.rotation;
 
-  const beginInteraction = () => {
+  const notifyStart = () => {
     'worklet';
-    if (activeCount.value === 0 && onInteractStart) {
+    if (activeGestures.value === 0 && onInteractStart) {
       runOnJS(onInteractStart)();
     }
-    activeCount.value += 1;
+    activeGestures.value += 1;
   };
 
-  const finishInteraction = () => {
+  const notifyEnd = () => {
     'worklet';
-    activeCount.value = Math.max(0, activeCount.value - 1);
-    if (activeCount.value === 0 && onCommit && onInteractEnd) {
-      runOnJS(onInteractEnd)();
-      runOnJS(onCommit)({
-        tx: tx.value / size,
-        ty: ty.value / size,
-        scale: scaleV.value,
-        rotation: rotV.value,
-      });
+    activeGestures.value = Math.max(0, activeGestures.value - 1);
+    if (activeGestures.value === 0) {
+      if (onInteractEnd) {
+        runOnJS(onInteractEnd)();
+      }
+      if (onCommit) {
+        const nextScale = Math.min(
+          Math.max(baseScale * deltaScale.value, EDITOR_LIMITS.scaleMin),
+          EDITOR_LIMITS.scaleMax
+        );
+        runOnJS(onCommit)({
+          tx: (baseTx + deltaTx.value) / size,
+          ty: (baseTy + deltaTy.value) / size,
+          scale: nextScale,
+          rotation: baseRot + deltaRot.value,
+        });
+      }
+      deltaTx.value = 0;
+      deltaTy.value = 0;
+      deltaScale.value = 1;
+      deltaRot.value = 0;
     }
   };
 
   const pan = Gesture.Pan()
     .enabled(interactive)
     .onStart(() => {
-      beginInteraction();
-      panBaseX.value = tx.value;
-      panBaseY.value = ty.value;
+      'worklet';
+      notifyStart();
     })
     .onUpdate((event) => {
-      tx.value = panBaseX.value + event.translationX;
-      ty.value = panBaseY.value + event.translationY;
+      'worklet';
+      deltaTx.value = event.translationX;
+      deltaTy.value = event.translationY;
     })
     .onEnd(() => {
-      finishInteraction();
+      'worklet';
+      notifyEnd();
     });
 
   const pinch = Gesture.Pinch()
     .enabled(interactive)
     .onStart(() => {
-      beginInteraction();
-      pinchBase.value = scaleV.value;
+      'worklet';
+      notifyStart();
     })
     .onUpdate((event) => {
-      scaleV.value = Math.min(
-        Math.max(pinchBase.value * event.scale, EDITOR_LIMITS.scaleMin),
-        EDITOR_LIMITS.scaleMax
-      );
+      'worklet';
+      deltaScale.value = event.scale;
     })
     .onEnd(() => {
-      finishInteraction();
+      'worklet';
+      notifyEnd();
     });
 
   const rotate = Gesture.Rotation()
     .enabled(interactive)
     .onStart(() => {
-      beginInteraction();
-      rotBase.value = rotV.value;
+      'worklet';
+      notifyStart();
     })
     .onUpdate((event) => {
-      rotV.value = rotBase.value + event.rotation;
+      'worklet';
+      deltaRot.value = event.rotation;
     })
     .onEnd(() => {
-      finishInteraction();
+      'worklet';
+      notifyEnd();
     });
 
   const gesture = Gesture.Simultaneous(pan, pinch, rotate);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateX: tx.value },
-      { translateY: ty.value },
-      { scale: scaleV.value },
-      { rotate: `${rotV.value}rad` },
+      { translateX: baseTx + deltaTx.value },
+      { translateY: baseTy + deltaTy.value },
+      { scale: baseScale * deltaScale.value },
+      { rotate: `${baseRot + deltaRot.value}rad` },
     ],
   }));
 
+  const shadowStyle = stickerStyle?.shadowOn
+    ? {
+        shadowColor: '#000000',
+        shadowOffset: {
+          width: 0,
+          height: (stickerStyle.shadowBlur ?? 0.02) * size * 0.6,
+        },
+        shadowOpacity: stickerStyle.shadowOpacity ?? 0.45,
+        shadowRadius: (stickerStyle.shadowBlur ?? 0.02) * size * 1.5,
+      }
+    : undefined;
+
   return (
-    <View style={[styles.container, { width: size, height: size }, style]}>
+    <View style={[styles.container, { width: size, height: size }, containerStyle]}>
       <GestureDetector gesture={gesture}>
-        <Animated.View style={[styles.layer, animatedStyle]}>
-          <Image
-            source={{ uri: imageUri }}
-            contentFit="contain"
-            style={styles.image}
-            transition={100}
-          />
-        </Animated.View>
+        <View style={StyleSheet.absoluteFill}>
+          <Animated.View style={[styles.layer, animatedStyle, shadowStyle]}>
+            <Image
+              source={{ uri: imageUri }}
+              contentFit="contain"
+              style={styles.image}
+              priority="high"
+              cachePolicy="memory-disk"
+            />
+          </Animated.View>
+        </View>
       </GestureDetector>
     </View>
   );
@@ -154,9 +183,9 @@ const styles = StyleSheet.create({
   },
   image: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
+    top: 12,
+    left: 12,
+    right: 12,
+    bottom: 12,
   },
 });

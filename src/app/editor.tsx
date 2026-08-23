@@ -4,18 +4,18 @@ import * as MediaLibrary from 'expo-media-library';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Checkerboard } from '@/components/checkerboard';
 import { EditorControls } from '@/components/editor/editor-controls';
-import { StickerCanvas, type GestureDelta } from '@/components/editor/sticker-canvas';
+import { StickerCanvas } from '@/components/editor/sticker-canvas';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import {
   EXPORT_SIZE,
-  PREVIEW_SIZE,
   type EditableStickerState,
   type StickerStyle,
+  type StickerTransform,
   clampStyle,
   clampTransform,
   createDefaultEditableState,
@@ -34,11 +34,13 @@ const SYSTEM_ERROR_RED = '#ff3b30';
 
 export default function EditorScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ uri?: string }>();
   const sourceUri = typeof params.uri === 'string' ? params.uri : undefined;
 
   const [cutoutUri, setCutoutUri] = useState<string | null>(null);
+  const [useCutout, setUseCutout] = useState(true);
   const [busyRemoving, setBusyRemoving] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -51,11 +53,6 @@ export default function EditorScreen() {
   );
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-
-  const [previewUri, setPreviewUri] = useState<string | null>(null);
-  const [interacting, setInteracting] = useState(false);
-  const [resetSignal, setResetSignal] = useState(0);
-  const renderTokenRef = useRef(0);
 
   useEffect(() => {
     if (!sourceUri) {
@@ -77,7 +74,7 @@ export default function EditorScreen() {
     setCanRedo(historyRef.current.canRedo);
   }, []);
 
-  const editTarget = cutoutUri ?? sourceUri;
+  const editTarget = (useCutout && cutoutUri) ? cutoutUri : sourceUri;
 
   const renderOptions = useCallback((state: EditableStickerState, size: number) => {
     if (!editTarget) {
@@ -97,27 +94,6 @@ export default function EditorScreen() {
     };
   }, [editTarget]);
 
-  useEffect(() => {
-    if (!editTarget || interacting) {
-      return;
-    }
-    const token = ++renderTokenRef.current;
-    const timer = setTimeout(() => {
-      const options = renderOptions(historyRef.current.current, PREVIEW_SIZE);
-      if (!options) {
-        return;
-      }
-      StickerVision.renderSticker(options)
-        .then((result) => {
-          if (token === renderTokenRef.current) {
-            setPreviewUri(result.uri);
-          }
-        })
-        .catch(() => {});
-    }, 160);
-    return () => clearTimeout(timer);
-  }, [editTarget, editable, interacting, renderOptions]);
-
   const applyLiveChange = useCallback(
     (next: EditableStickerState) => {
       historyRef.current.mutateLive(next);
@@ -132,22 +108,15 @@ export default function EditorScreen() {
     syncHistoryFlags();
   }, [syncHistoryFlags]);
 
-  const handleGestureCommit = useCallback(
-    (delta: GestureDelta) => {
+  const handleTransformCommit = useCallback(
+    (nextTransform: StickerTransform) => {
       const base = historyRef.current.current;
-      const next: EditableStickerState = {
-        transform: clampTransform({
-          tx: base.transform.tx + delta.tx,
-          ty: base.transform.ty + delta.ty,
-          scale: base.transform.scale * delta.scale,
-          rotation: base.transform.rotation + delta.rotation,
-        }),
-        style: base.style,
-      };
       historyRef.current.beginBatch();
-      applyLiveChange(clampAll(next));
+      applyLiveChange({
+        transform: clampTransform(nextTransform),
+        style: base.style,
+      });
       sealChange();
-      setInteracting(false);
     },
     [applyLiveChange, sealChange]
   );
@@ -184,11 +153,17 @@ export default function EditorScreen() {
 
   const resetAll = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setCutoutUri(null);
+    setUseCutout(true);
     historyRef.current.commit(createDefaultEditableState());
     setEditable(historyRef.current.current);
     syncHistoryFlags();
-    setResetSignal((n) => n + 1);
   }, [syncHistoryFlags]);
+
+  const toggleCutout = useCallback(async () => {
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setUseCutout((prev) => !prev);
+  }, []);
 
   const removeBackground = useCallback(async () => {
     if (busyRemoving || !sourceUri || !visionReady) {
@@ -203,7 +178,7 @@ export default function EditorScreen() {
       const result = await StickerVision.removeBackground(sourceUri, { requestId });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setCutoutUri(result.uri);
-      setPreviewUri(null);
+      setUseCutout(true);
     } catch (error) {
       const code = parseVisionErrorCode(extractNativeMessage(error));
       if (code !== 'CANCELED') {
@@ -229,7 +204,7 @@ export default function EditorScreen() {
     setErrorText(null);
     try {
       const permission = await MediaLibrary.requestPermissionsAsync(true);
-      if (!permission.granted) {
+      if (!permission.granted && permission.status !== 'granted') {
         Alert.alert(
           'Photos Access Is Off',
           'Stickify needs permission to add stickers to your photo library.',
@@ -251,13 +226,15 @@ export default function EditorScreen() {
       setSavedFlash(true);
       setTimeout(() => setSavedFlash(false), 2200);
     } catch (error) {
+      console.error('[Editor] Save to photos failed:', error);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       const code = parseVisionErrorCode(extractNativeMessage(error));
-      setErrorText(
-        code === 'UNSUPPORTED_OS'
-          ? 'Rendering is not available in this build.'
-          : "Couldn't save the sticker. Try again."
-      );
+      if (code === 'UNSUPPORTED_OS') {
+        setErrorText('Rendering is not available in this build.');
+      } else {
+        const msg = error instanceof Error ? error.message : String(error);
+        setErrorText(`Couldn't save: ${msg}`);
+      }
     } finally {
       setBusySaving(false);
     }
@@ -272,16 +249,18 @@ export default function EditorScreen() {
     }
   };
 
+  const topPadding = Math.max(insets.top, 44);
+
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]} edges={['top']}>
+    <View style={[styles.screen, { backgroundColor: theme.background, paddingTop: topPadding }]}>
       <View style={styles.header}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close editor"
-          hitSlop={12}
+          hitSlop={16}
           onPress={close}
           style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}>
-          <SymbolView name="xmark" size={17} tintColor={theme.text} weight="semibold" />
+          <SymbolView name="xmark" size={18} tintColor={theme.text} weight="semibold" />
         </Pressable>
         <ThemedText type="button">Edit Sticker</ThemedText>
         <View style={styles.headerSpacer} />
@@ -297,15 +276,11 @@ export default function EditorScreen() {
           />
           {editTarget ? (
             <StickerCanvas
-              key={resetSignal}
-              imageUri={
-                previewUri ??
-                editTarget
-              }
+              imageUri={editTarget}
+              transform={editable.transform}
+              style={editable.style}
               size={CANVAS_SIDE}
-              onInteractStart={() => setInteracting(true)}
-              onInteractEnd={() => {}}
-              onCommit={handleGestureCommit}
+              onCommit={handleTransformCommit}
             />
           ) : (
             <View
@@ -317,7 +292,26 @@ export default function EditorScreen() {
           )}
         </View>
 
-        {!cutoutUri && sourceUri && visionReady ? (
+        {cutoutUri ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={useCutout ? 'Show original photo' : 'Use cutout'}
+            onPress={toggleCutout}
+            style={({ pressed }) => [
+              styles.secondaryButton,
+              pressed && styles.pressed,
+            ]}>
+            <SymbolView
+              name={useCutout ? 'arrow.uturn.backward' : 'sparkles'}
+              size={16}
+              tintColor={theme.text}
+              weight="semibold"
+            />
+            <ThemedText type="smallBold">
+              {useCutout ? 'Revert to Original' : 'Use Cutout'}
+            </ThemedText>
+          </Pressable>
+        ) : sourceUri && visionReady ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Remove background"
@@ -367,33 +361,26 @@ export default function EditorScreen() {
         onSave={saveToPhotos}
       />
 
-      <View style={styles.footerSpacer} />
-    </SafeAreaView>
+      <View style={[styles.footerSpacer, { paddingBottom: insets.bottom }]} />
+    </View>
   );
 }
 
-function clampAll(state: EditableStickerState): EditableStickerState {
-  return {
-    transform: clampTransform(state.transform),
-    style: clampStyle(state.style),
-  };
-}
-
 const styles = StyleSheet.create({
-  safe: {
+  screen: {
     flex: 1,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: Spacing.three,
-    minHeight: 44 + Spacing.two,
-    gap: Spacing.three,
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.four,
+    minHeight: 48,
   },
   closeButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(120,120,128,0.24)',
@@ -402,7 +389,7 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   headerSpacer: {
-    width: 32,
+    width: 40,
   },
   canvasArea: {
     flex: 1,
@@ -426,6 +413,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(120,120,128,0.24)',
   },
   footerSpacer: {
-    minHeight: Spacing.three,
+    minHeight: Spacing.two,
   },
 });
