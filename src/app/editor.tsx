@@ -133,12 +133,15 @@ export default function EditorScreen() {
     [applyLiveChange]
   );
 
+  const [historyToken, setHistoryToken] = useState(0);
+
   const undo = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const restored = historyRef.current.undo();
     if (restored) {
       setEditable(restored);
       syncHistoryFlags();
+      setHistoryToken((n) => n + 1);
     }
   }, [syncHistoryFlags]);
 
@@ -148,6 +151,7 @@ export default function EditorScreen() {
     if (restored) {
       setEditable(restored);
       syncHistoryFlags();
+      setHistoryToken((n) => n + 1);
     }
   }, [syncHistoryFlags]);
 
@@ -158,6 +162,7 @@ export default function EditorScreen() {
     historyRef.current.commit(createDefaultEditableState());
     setEditable(historyRef.current.current);
     syncHistoryFlags();
+    setHistoryToken((n) => n + 1);
   }, [syncHistoryFlags]);
 
   const toggleCutout = useCallback(async () => {
@@ -276,6 +281,7 @@ export default function EditorScreen() {
           />
           {editTarget ? (
             <StickerCanvas
+              key={historyToken}
               imageUri={editTarget}
               transform={editable.transform}
               style={editable.style}

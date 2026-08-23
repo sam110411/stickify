@@ -50,8 +50,7 @@ extension StickerVisionModule {
       throw StickerVisionError.decodeFailed
     }
 
-    let available = canvasSide * (1 - Self.renderCanvasPadding * 2)
-    let fitScale = min(available / extent.width, available / extent.height)
+    let fitScale = min(canvasSide / extent.width, canvasSide / extent.height)
     let totalScale = fitScale * CGFloat(options.scale)
 
     var transform = CGAffineTransform.identity
@@ -59,7 +58,7 @@ extension StickerVisionModule {
       x: canvasSide / 2 + CGFloat(options.translationX) * canvasSide,
       y: canvasSide / 2 - CGFloat(options.translationYDown) * canvasSide
     )
-    transform = transform.rotated(by: CGFloat(options.rotationRadians))
+    transform = transform.rotated(by: -CGFloat(options.rotationRadians))
     transform = transform.scaledBy(x: totalScale, y: totalScale)
     transform = transform.translatedBy(
       x: -extent.midX,
@@ -74,19 +73,21 @@ extension StickerVisionModule {
     if options.outlineWidth > 0 {
       let radius = canvasSide * CGFloat(options.outlineWidth) / 2
       let silhouette = placed.applyingFilter("CIColorMatrix", parameters: [
-        "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-        "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-        "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+        "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+        "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
       ])
       let dilated = silhouette.applyingFilter("CIMorphologyMaximum", parameters: [
         "inputRadius": radius
       ])
       if let color = Self.ciColor(fromHex: options.outlineColorHex) {
-        let colorImage = CIImage(color: color).cropped(to: dilated.extent)
+        let colorImage = CIImage(color: color)
         let filter = CIFilter.blendWithAlphaMask()
         filter.inputImage = colorImage
         filter.maskImage = dilated
-        filter.backgroundImage = CIImage(color: .clear).cropped(to: dilated.extent)
+        filter.backgroundImage = CIImage(color: CIColor.clear)
         if let outline = filter.outputImage {
           composite = placed.composited(over: outline)
         }
@@ -117,7 +118,8 @@ extension StickerVisionModule {
       composite = composite.composited(over: offsetShadow)
     }
 
-    let output = composite.cropped(to: canvasRect)
+    let transparentCanvas = CIImage(color: CIColor.clear).cropped(to: canvasRect)
+    let output = composite.composited(over: transparentCanvas).cropped(to: canvasRect)
     let outputURL = try StickerVisionModule.makeRenderOutputURL()
     do {
       try ciContext.writePNGRepresentation(

@@ -27,7 +27,7 @@ type Props = {
 
 /**
  * Live sticker canvas. Renders the full-resolution source image directly
- * with GPU-accelerated Reanimated transforms and full-canvas gesture detection.
+ * with GPU-accelerated Reanimated transforms, live outline/shadow, and full-canvas gesture detection.
  */
 export function StickerCanvas({
   imageUri,
@@ -40,16 +40,16 @@ export function StickerCanvas({
   onCommit,
   containerStyle,
 }: Props) {
-  const deltaTx = useSharedValue(0);
-  const deltaTy = useSharedValue(0);
-  const deltaScale = useSharedValue(1);
-  const deltaRot = useSharedValue(0);
-  const activeGestures = useSharedValue(0);
+  const currentTx = useSharedValue(transform.tx * size);
+  const currentTy = useSharedValue(transform.ty * size);
+  const currentScale = useSharedValue(transform.scale);
+  const currentRot = useSharedValue(transform.rotation);
 
-  const baseTx = transform.tx * size;
-  const baseTy = transform.ty * size;
-  const baseScale = transform.scale;
-  const baseRot = transform.rotation;
+  const startTx = useSharedValue(0);
+  const startTy = useSharedValue(0);
+  const startScale = useSharedValue(1);
+  const startRot = useSharedValue(0);
+  const activeGestures = useSharedValue(0);
 
   const notifyStart = () => {
     'worklet';
@@ -67,21 +67,13 @@ export function StickerCanvas({
         runOnJS(onInteractEnd)();
       }
       if (onCommit) {
-        const nextScale = Math.min(
-          Math.max(baseScale * deltaScale.value, EDITOR_LIMITS.scaleMin),
-          EDITOR_LIMITS.scaleMax
-        );
         runOnJS(onCommit)({
-          tx: (baseTx + deltaTx.value) / size,
-          ty: (baseTy + deltaTy.value) / size,
-          scale: nextScale,
-          rotation: baseRot + deltaRot.value,
+          tx: currentTx.value / size,
+          ty: currentTy.value / size,
+          scale: currentScale.value,
+          rotation: currentRot.value,
         });
       }
-      deltaTx.value = 0;
-      deltaTy.value = 0;
-      deltaScale.value = 1;
-      deltaRot.value = 0;
     }
   };
 
@@ -89,12 +81,14 @@ export function StickerCanvas({
     .enabled(interactive)
     .onStart(() => {
       'worklet';
+      startTx.value = currentTx.value;
+      startTy.value = currentTy.value;
       notifyStart();
     })
     .onUpdate((event) => {
       'worklet';
-      deltaTx.value = event.translationX;
-      deltaTy.value = event.translationY;
+      currentTx.value = startTx.value + event.translationX;
+      currentTy.value = startTy.value + event.translationY;
     })
     .onEnd(() => {
       'worklet';
@@ -105,11 +99,15 @@ export function StickerCanvas({
     .enabled(interactive)
     .onStart(() => {
       'worklet';
+      startScale.value = currentScale.value;
       notifyStart();
     })
     .onUpdate((event) => {
       'worklet';
-      deltaScale.value = event.scale;
+      currentScale.value = Math.min(
+        Math.max(startScale.value * event.scale, EDITOR_LIMITS.scaleMin),
+        EDITOR_LIMITS.scaleMax
+      );
     })
     .onEnd(() => {
       'worklet';
@@ -120,11 +118,12 @@ export function StickerCanvas({
     .enabled(interactive)
     .onStart(() => {
       'worklet';
+      startRot.value = currentRot.value;
       notifyStart();
     })
     .onUpdate((event) => {
       'worklet';
-      deltaRot.value = event.rotation;
+      currentRot.value = startRot.value + event.rotation;
     })
     .onEnd(() => {
       'worklet';
@@ -135,10 +134,10 @@ export function StickerCanvas({
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateX: baseTx + deltaTx.value },
-      { translateY: baseTy + deltaTy.value },
-      { scale: baseScale * deltaScale.value },
-      { rotate: `${baseRot + deltaRot.value}rad` },
+      { translateX: currentTx.value },
+      { translateY: currentTy.value },
+      { scale: currentScale.value },
+      { rotate: `${currentRot.value}rad` },
     ],
   }));
 
@@ -154,18 +153,30 @@ export function StickerCanvas({
       }
     : undefined;
 
+  const outlineStyle =
+    stickerStyle?.outlineWidth && stickerStyle.outlineWidth > 0
+      ? {
+          shadowColor: stickerStyle.outlineColor || '#ffffff',
+          shadowOffset: { width: 0, height: 0 },
+          shadowOpacity: 1,
+          shadowRadius: stickerStyle.outlineWidth * size * 0.7,
+        }
+      : undefined;
+
   return (
     <View style={[styles.container, { width: size, height: size }, containerStyle]}>
       <GestureDetector gesture={gesture}>
         <View style={StyleSheet.absoluteFill}>
           <Animated.View style={[styles.layer, animatedStyle, shadowStyle]}>
-            <Image
-              source={{ uri: imageUri }}
-              contentFit="contain"
-              style={styles.image}
-              priority="high"
-              cachePolicy="memory-disk"
-            />
+            <View style={[styles.layer, outlineStyle]}>
+              <Image
+                source={{ uri: imageUri }}
+                contentFit="contain"
+                style={styles.image}
+                priority="high"
+                cachePolicy="memory-disk"
+              />
+            </View>
           </Animated.View>
         </View>
       </GestureDetector>
@@ -179,13 +190,14 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   layer: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
   },
   image: {
-    position: 'absolute',
-    top: 12,
-    left: 12,
-    right: 12,
-    bottom: 12,
+    width: '100%',
+    height: '100%',
   },
 });
