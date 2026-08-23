@@ -33,37 +33,39 @@ type PackDbRow = {
   preview_uris?: string;
 };
 
-function mapStickerRow(row: StickerDbRow): StickerRecord {
+function mapStickerRow(row: any): StickerRecord {
   let emojis: string[] = [];
-  try {
-    emojis = JSON.parse(row.emojis);
-  } catch {
-    emojis = [];
+  if (row && typeof row.emojis === 'string') {
+    try {
+      emojis = JSON.parse(row.emojis);
+    } catch {
+      emojis = [];
+    }
   }
   return {
-    id: row.id,
-    filePath: row.file_path,
-    width: row.width,
-    height: row.height,
-    emojis,
-    packId: row.pack_id,
-    createdAt: row.created_at,
+    id: String(row?.id || ''),
+    filePath: String(row?.file_path || ''),
+    width: Number(row?.width || 512),
+    height: Number(row?.height || 512),
+    emojis: Array.isArray(emojis) ? emojis : [],
+    packId: row?.pack_id ? String(row.pack_id) : null,
+    createdAt: Number(row?.created_at || Date.now()),
   };
 }
 
-function mapPackRow(row: PackDbRow): PackRecord {
+function mapPackRow(row: any): PackRecord {
   let previewUris: string[] = [];
-  if (row.preview_uris) {
+  if (row && typeof row.preview_uris === 'string' && row.preview_uris.length > 0) {
     previewUris = row.preview_uris.split(',').filter(Boolean);
   }
   return {
-    id: row.id,
-    name: row.name,
-    author: row.author,
-    trayImagePath: row.tray_image_path,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    stickerCount: row.sticker_count ?? 0,
+    id: String(row?.id || ''),
+    name: String(row?.name || 'Untitled Pack'),
+    author: String(row?.author || 'Stickify'),
+    trayImagePath: row?.tray_image_path || null,
+    createdAt: Number(row?.created_at || Date.now()),
+    updatedAt: Number(row?.updated_at || Date.now()),
+    stickerCount: Number(row?.sticker_count || 0),
     previewUris,
   };
 }

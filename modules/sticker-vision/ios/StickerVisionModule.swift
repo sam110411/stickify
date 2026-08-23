@@ -357,71 +357,16 @@ public class StickerVisionModule: Module {
   }
 
   func encodeToWebP(cgImage: CGImage, targetSize: CGSize = CGSize(width: 512, height: 512)) -> Data? {
-    let resizedCG: CGImage
-    if cgImage.width != Int(targetSize.width) || cgImage.height != Int(targetSize.height) {
-      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-      guard let ctx = CGContext(
-        data: nil,
-        width: Int(targetSize.width),
-        height: Int(targetSize.height),
-        bitsPerComponent: 8,
-        bytesPerRow: 0,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-      ) else {
-        return nil
-      }
-      ctx.interpolationQuality = .high
-      ctx.draw(cgImage, in: CGRect(origin: .zero, size: targetSize))
-      guard let scaled = ctx.makeImage() else { return nil }
-      resizedCG = scaled
-    } else {
-      resizedCG = cgImage
-    }
-
-    let webpUTI = "org.webmproject.webp" as CFString
-    let data = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(data, webpUTI, 1, nil) else {
-      return nil
-    }
-
-    let options = [
-      kCGImageDestinationLossyCompressionQuality: 0.8 as CFNumber
-    ] as CFDictionary
-
-    CGImageDestinationAddImage(destination, resizedCG, options)
-    guard CGImageDestinationFinalize(destination) else {
-      return nil
-    }
-
-    return data as Data
+    return WebPEncoderBridge.encodeCGImage(
+      cgImage,
+      quality: 80,
+      targetWidth: Int32(targetSize.width),
+      targetHeight: Int32(targetSize.height)
+    )
   }
 
   func encodeTrayPNG(cgImage: CGImage) -> Data? {
-    let targetSize = CGSize(width: 96, height: 96)
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    guard let ctx = CGContext(
-      data: nil,
-      width: 96,
-      height: 96,
-      bitsPerComponent: 8,
-      bytesPerRow: 0,
-      space: colorSpace,
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else {
-      return nil
-    }
-    ctx.interpolationQuality = .high
-    ctx.draw(cgImage, in: CGRect(origin: .zero, size: targetSize))
-    guard let scaled = ctx.makeImage() else { return nil }
-
-    let data = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
-      return nil
-    }
-    CGImageDestinationAddImage(destination, scaled, nil)
-    guard CGImageDestinationFinalize(destination) else { return nil }
-    return data as Data
+    return WebPEncoderBridge.encodeTrayPNG(cgImage)
   }
 
   func performWhatsAppExport(options: WhatsAppExportOptions) throws -> Bool {

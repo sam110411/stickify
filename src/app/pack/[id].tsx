@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { StickerCard } from '@/components/library/sticker-card';
+import { SelectStickersModal } from '@/components/library/select-stickers-modal';
 import { Spacing } from '@/constants/theme';
 import { StickerRepository } from '@/db/sticker-repository';
 import { PackRecord, StickerRecord } from '@/db/types';
@@ -28,10 +29,13 @@ export default function PackDetailScreen() {
   const [pack, setPack] = useState<PackRecord | null>(null);
   const [stickers, setStickers] = useState<StickerRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [addModalVisible, setAddModalVisible] = useState(false);
 
   const {
+    stickers: allLibraryStickers,
     exportPackToWhatsApp,
     removeStickerFromPack,
+    addStickersToPack,
     deletePack,
     exportSingleStickerToWhatsApp,
     deleteSticker,
@@ -86,18 +90,26 @@ export default function PackDetailScreen() {
     await exportPackToWhatsApp(pack, stickers);
   };
 
+  const handleAddStickers = async (selectedStickerIds: string[]) => {
+    if (!pack) return;
+    await addStickersToPack(pack.id, selectedStickerIds);
+    await loadPackData();
+  };
+
   const handleMoreOptions = () => {
     if (Platform.OS === 'ios' && pack) {
       ActionSheetIOS.showActionSheetWithOptions(
         {
-          options: ['Cancel', 'Export to WhatsApp', 'Delete Pack'],
-          destructiveButtonIndex: 2,
+          options: ['Cancel', 'Add Stickers to Pack', 'Export to WhatsApp', 'Delete Pack'],
+          destructiveButtonIndex: 3,
           cancelButtonIndex: 0,
         },
         async (buttonIndex) => {
           if (buttonIndex === 1) {
-            handleExport();
+            setAddModalVisible(true);
           } else if (buttonIndex === 2) {
+            handleExport();
+          } else if (buttonIndex === 3) {
             Alert.alert(
               'Delete Pack',
               'Are you sure you want to delete this pack? Stickers will remain in your library.',
@@ -152,6 +164,8 @@ export default function PackDetailScreen() {
     }
   };
 
+  const packStickerIdSet = new Set(stickers.map((s) => s.id));
+
   if (!pack && !loading) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -204,16 +218,32 @@ export default function PackDetailScreen() {
         </View>
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add to WhatsApp"
-        onPress={handleExport}
-        style={({ pressed }) => [styles.whatsappBtn, pressed && styles.pressed]}>
-        <SymbolView name="square.and.arrow.up.fill" size={18} tintColor="#ffffff" weight="bold" />
-        <ThemedText type="button" style={{ color: '#ffffff' }}>
-          Add to WhatsApp
-        </ThemedText>
-      </Pressable>
+      <View style={styles.actionsRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add to WhatsApp"
+          onPress={handleExport}
+          style={({ pressed }) => [styles.whatsappBtn, pressed && styles.pressed]}>
+          <SymbolView name="square.and.arrow.up.fill" size={18} tintColor="#ffffff" weight="bold" />
+          <ThemedText type="button" style={{ color: '#ffffff' }}>
+            Add to WhatsApp
+          </ThemedText>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add Stickers"
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setAddModalVisible(true);
+          }}
+          style={({ pressed }) => [styles.addStickersBtn, pressed && styles.pressed]}>
+          <SymbolView name="plus" size={18} tintColor="#ff375f" weight="bold" />
+          <ThemedText type="smallBold" style={{ color: '#ff375f' }}>
+            Add Stickers
+          </ThemedText>
+        </Pressable>
+      </View>
 
       <View style={styles.listSection}>
         <ThemedText type="smallBold" themeColor="textSecondary" style={styles.sectionTitle}>
@@ -222,9 +252,19 @@ export default function PackDetailScreen() {
 
         {stickers.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <ThemedText type="small" themeColor="textSecondary">
-              No stickers in this pack yet. Select stickers in your library to add them here.
+            <ThemedText type="small" themeColor="textSecondary" style={{ textAlign: 'center', marginBottom: 12 }}>
+              No stickers in this pack yet.
             </ThemedText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add stickers to pack"
+              onPress={() => setAddModalVisible(true)}
+              style={({ pressed }) => [styles.emptyAddBtn, pressed && styles.pressed]}>
+              <SymbolView name="plus" size={16} tintColor="#ffffff" weight="bold" />
+              <ThemedText type="smallBold" style={{ color: '#ffffff' }}>
+                Add Stickers to Pack
+              </ThemedText>
+            </Pressable>
           </View>
         ) : (
           <FlatList
@@ -246,6 +286,14 @@ export default function PackDetailScreen() {
           />
         )}
       </View>
+
+      <SelectStickersModal
+        visible={addModalVisible}
+        allStickers={allLibraryStickers}
+        currentPackStickerIds={packStickerIdSet}
+        onAddStickers={handleAddStickers}
+        onClose={() => setAddModalVisible(false)}
+      />
     </View>
   );
 }
@@ -296,7 +344,14 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 4,
   },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    marginVertical: Spacing.three,
+  },
   whatsappBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -304,7 +359,16 @@ const styles = StyleSheet.create({
     backgroundColor: '#25D366',
     borderRadius: 14,
     height: 48,
-    marginVertical: Spacing.three,
+  },
+  addStickersBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 55, 95, 0.15)',
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    height: 48,
   },
   listSection: {
     flex: 1,
@@ -317,6 +381,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: Spacing.four,
+  },
+  emptyAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#ff375f',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 14,
   },
   gridContent: {
     paddingBottom: 40,
