@@ -43,8 +43,7 @@
             "deploymentTarget": "17.0"
           }
         }
-      ],
-      "expo-sqlite"
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

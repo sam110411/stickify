@@ -26,8 +26,8 @@ permissions:
 
 jobs:
   build:
-    # Expo SDK 57 / RN 0.86 require the Xcode 26 toolchain
-    runs-on: macos-26
+    # Expo SDK 57 / RN 0.86 require Xcode 16+ on macos-15/latest
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Checkout

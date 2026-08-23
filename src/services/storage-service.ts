@@ -1,53 +1,80 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
-const BASE_DIR = `${FileSystem.documentDirectory}stickify/`;
-const STICKERS_DIR = `${BASE_DIR}stickers/`;
-const TRAYS_DIR = `${BASE_DIR}trays/`;
+function getStickersDir(): string {
+  const docDir = FileSystem.documentDirectory || '';
+  return `${docDir}stickify/stickers/`;
+}
+
+function getTraysDir(): string {
+  const docDir = FileSystem.documentDirectory || '';
+  return `${docDir}stickify/trays/`;
+}
 
 async function ensureDir(dir: string): Promise<void> {
-  const info = await FileSystem.getInfoAsync(dir);
-  if (!info.exists) {
-    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  if (!dir) return;
+  try {
+    const info = await FileSystem.getInfoAsync(dir);
+    if (!info.exists) {
+      await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+    }
+  } catch (err) {
+    console.warn('[StorageService] ensureDir failed for', dir, err);
   }
 }
 
 export async function persistStickerFile(tempUri: string, stickerId: string): Promise<string> {
-  await ensureDir(STICKERS_DIR);
-  const targetPath = `${STICKERS_DIR}${stickerId}.png`;
-  
+  const stickersDir = getStickersDir();
+  if (!stickersDir) return tempUri;
+
+  await ensureDir(stickersDir);
+  const targetPath = `${stickersDir}${stickerId}.png`;
+
   if (tempUri === targetPath) {
     return targetPath;
   }
 
-  await FileSystem.copyAsync({
-    from: tempUri,
-    to: targetPath,
-  });
-
-  return targetPath;
+  try {
+    await FileSystem.copyAsync({
+      from: tempUri,
+      to: targetPath,
+    });
+    return targetPath;
+  } catch (err) {
+    console.warn('[StorageService] copyAsync failed, falling back to tempUri:', err);
+    return tempUri;
+  }
 }
 
 export async function persistTrayImage(tempUri: string, packId: string): Promise<string> {
-  await ensureDir(TRAYS_DIR);
-  const targetPath = `${TRAYS_DIR}${packId}.png`;
+  const traysDir = getTraysDir();
+  if (!traysDir) return tempUri;
+
+  await ensureDir(traysDir);
+  const targetPath = `${traysDir}${packId}.png`;
 
   if (tempUri === targetPath) {
     return targetPath;
   }
 
-  await FileSystem.copyAsync({
-    from: tempUri,
-    to: targetPath,
-  });
-
-  return targetPath;
+  try {
+    await FileSystem.copyAsync({
+      from: tempUri,
+      to: targetPath,
+    });
+    return targetPath;
+  } catch (err) {
+    console.warn('[StorageService] persistTrayImage failed:', err);
+    return tempUri;
+  }
 }
 
 export async function deleteStickerFile(filePath: string): Promise<void> {
   try {
-    const info = await FileSystem.getInfoAsync(filePath);
-    if (info.exists) {
-      await FileSystem.deleteAsync(filePath, { idempotent: true });
+    if (filePath && filePath.startsWith('file://')) {
+      const info = await FileSystem.getInfoAsync(filePath);
+      if (info.exists) {
+        await FileSystem.deleteAsync(filePath, { idempotent: true });
+      }
     }
   } catch (error) {
     console.warn('[StorageService] Failed to delete file:', filePath, error);
