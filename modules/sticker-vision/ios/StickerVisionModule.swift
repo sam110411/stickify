@@ -7,6 +7,7 @@ import Photos
 import Vision
 
 import ExpoModulesCore
+import SDWebImageWebPCoder
 
 enum StickerVisionError: String, LocalizedError {
   case unsupportedOS = "UNSUPPORTED_OS"
@@ -357,16 +358,25 @@ public class StickerVisionModule: Module {
   }
 
   func encodeToWebP(cgImage: CGImage, targetSize: CGSize = CGSize(width: 512, height: 512)) -> Data? {
-    return WebPEncoderBridge.encode(
-      image: cgImage,
-      quality: 80,
-      targetWidth: Int32(targetSize.width),
-      targetHeight: Int32(targetSize.height)
+    let uiImage = UIImage(cgImage: cgImage)
+    let renderer = UIGraphicsImageRenderer(size: targetSize)
+    let scaledImage = renderer.image { _ in
+      uiImage.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+    return SDImageWebPCoder.shared.encodedData(
+      with: scaledImage,
+      format: .webP,
+      options: [.encodeCompressionQuality: 0.8]
     )
   }
 
   func encodeTrayPNG(cgImage: CGImage) -> Data? {
-    return WebPEncoderBridge.encodeTrayPNG(image: cgImage)
+    let uiImage = UIImage(cgImage: cgImage)
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96))
+    let scaledImage = renderer.image { _ in
+      uiImage.draw(in: CGRect(origin: .zero, size: CGSize(width: 96, height: 96)))
+    }
+    return scaledImage.pngData()
   }
 
   func performWhatsAppExport(options: WhatsAppExportOptions) throws -> Bool {
