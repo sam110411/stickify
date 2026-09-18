@@ -75,6 +75,7 @@ type NativeStickerVisionModule = {
     width: number,
     height: number
   ): Promise<RemoveBackgroundResult>;
+  getVideoDuration(videoUri: string): Promise<number>;
   trimVideo(videoUri: string, maxDuration?: number | null): Promise<string>;
   convertVideoToAnimatedWebP(options: VideoConvertOptions): Promise<VideoConvertResult>;
   exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean>;
@@ -137,6 +138,13 @@ export const StickerVision = {
       return Promise.reject(new Error('UNSUPPORTED_OS'));
     }
     return native.cropImage(uri, rect.x, rect.y, rect.width, rect.height);
+  },
+  getVideoDuration(videoUri: string): Promise<number> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.resolve(0);
+    }
+    return native.getVideoDuration(videoUri);
   },
   trimVideo(videoUri: string, maxDuration: number = 5.0): Promise<string> {
     const native = getNativeVision();

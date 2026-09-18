@@ -150,10 +150,23 @@ export default function HomeScreen() {
 
       if (isVideo) {
         let videoUri = asset.uri;
-        const durationMs = asset.duration ?? 0;
+        let durationSec =
+          asset.duration != null && asset.duration > 0
+            ? asset.duration > 100
+              ? asset.duration / 1000
+              : asset.duration
+            : 0;
 
-        // If video duration is over 5 seconds (5000 ms), use native iOS trimmer
-        if (durationMs > 5000) {
+        if (durationSec <= 0) {
+          try {
+            durationSec = await StickerVision.getVideoDuration(asset.uri);
+          } catch {
+            durationSec = 0;
+          }
+        }
+
+        // If video duration is over 5 seconds, use native iOS trimmer
+        if (durationSec > 5.05) {
           try {
             videoUri = await StickerVision.trimVideo(asset.uri, 5.0);
           } catch (trimError: any) {
@@ -166,12 +179,12 @@ export default function HomeScreen() {
         }
 
         setVideoProcessing(true);
-        setVideoStatusText('Converting to 30 FPS animated sticker…');
+        setVideoStatusText('Converting video to animated sticker…');
 
         const converted = await StickerVision.convertVideoToAnimatedWebP({
           videoUri,
           duration: 5.0,
-          fps: 30,
+          fps: 24,
         });
 
         const saved = await StickerRepository.saveSticker({
