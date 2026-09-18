@@ -38,6 +38,9 @@ yarn-error.*
 
 example
 
+logs/
+build/
+
 # generated native folders
 /ios
 /android

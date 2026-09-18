@@ -210,11 +210,6 @@ public class StickerVisionModule: Module {
     }
   }
 
-  static func clampDimension(_ dimension: Double?) -> CGFloat {
-    guard let dimension, dimension > 0 else { return defaultMaxDimension }
-    return min(CGFloat(dimension), maxDimensionLimit)
-  }
-
   func performCrop(uri: String, x: Double, y: Double, width: Double, height: Double) throws -> [String: Any] {
     let sourceURL = try resolveURL(uri)
     let (cgImage, exifOrientation) = try loadDownscaledImage(
@@ -285,27 +280,61 @@ public class StickerVisionModule: Module {
     return dir.appendingPathComponent("tray-\(UUID().uuidString).png")
   }
 
-  func performRender(options: RenderStickerOptions) throws -> [String: Any] {
-    let sourceURL = try resolveURL(options.imageUri)
-    let (cgImage, exifOrientation) = try loadDownscaledImage(
-      url: sourceURL,
-      maxDimension: StickerVisionModule.maxDimensionLimit
-    )
+  static func clampDimension(_ value: Double?) -> CGFloat {
+    guard let value, value.isFinite, value > 0 else {
+      return defaultMaxDimension
+    }
+    return min(CGFloat(value), maxDimensionLimit)
+  }
 
-    let oriented = CIImage(cgImage: cgImage)
+  private func process(uri: String, maxDimension: CGFloat, requestId: String) throws -> [String: Any] {
+    guard #available(iOS 17.0, *) else {
+      throw StickerVisionError.unsupportedOS
+    }
+
+    let inputURL = try resolveURL(uri)
+    let (cgImage, exifOrientation) = try loadDownscaledImage(url: inputURL, maxDimension: maxDimension)
+
+    let ciImage = CIImage(cgImage: cgImage)
       .oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
 
-    let targetSize = CGSize(
-      width: options.targetSize ?? Double(cgImage.width),
-      height: options.targetSize ?? Double(cgImage.height)
-    )
+    let handler = VNImageRequestHandler(ciImage: ciImage, options: [:])
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    registry.register(request, id: requestId)
 
-    let renderer = StickerRenderer(ciContext: ciContext)
-    let output = try renderer.render(
-      source: oriented,
-      targetSize: targetSize,
-      options: options
-    )
+    do {
+      try handler.perform([request])
+    } catch {
+      registry.unregister(requestId)
+      throw Self.mapUnderlyingError(error)
+    }
+
+    guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
+      registry.unregister(requestId)
+      throw StickerVisionError.noSubjectFound
+    }
+
+    let maskBuffer: CVPixelBuffer
+    do {
+      maskBuffer = try observation.generateScaledMaskForImage(
+        forInstances: observation.allInstances,
+        from: handler
+      )
+    } catch {
+      registry.unregister(requestId)
+      throw Self.mapUnderlyingError(error)
+    }
+    registry.unregister(requestId)
+
+    let mask = CIImage(cvPixelBuffer: maskBuffer)
+    let filter = CIFilter.blendWithMask()
+    filter.inputImage = ciImage
+    filter.maskImage = mask
+    filter.backgroundImage = CIImage(color: .clear).cropped(to: ciImage.extent)
+
+    guard let output = filter.outputImage else {
+      throw StickerVisionError.encodeFailed
+    }
 
     let outputURL = try Self.makeOutputURL()
     do {
@@ -378,7 +407,7 @@ public class StickerVisionModule: Module {
           drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
         } else {
           let h = 512.0 / aspect
-          drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: heightSquare(aspect: aspect))
+          drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: h)
         }
         UIImage(cgImage: cgImage).draw(in: drawRect)
       }
@@ -436,10 +465,6 @@ public class StickerVisionModule: Module {
       "size": finalWebPData.count,
       "isAnimated": true
     ]
-  }
-
-  private func heightSquare(aspect: CGFloat) -> CGFloat {
-    return 512.0 / aspect
   }
 
   static func mapUnderlyingError(_ error: Error) -> Error {
