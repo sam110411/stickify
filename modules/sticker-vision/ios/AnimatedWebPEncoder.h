@@ -51,7 +51,8 @@ typedef NS_ENUM(NSInteger, AnimatedWebPPreset) {
                              pass:(int)pass
                            preset:(AnimatedWebPPreset)preset
                       threadLevel:(int)threadLevel
-                            error:(NSError * _Nullable *)error;
+                            error:(NSError * _Nullable *)error
+NS_SWIFT_NAME(encode(_:width:height:endTimestampMs:quality:method:pass:preset:threadLevel:));
 
 /// Convenience encodeFrames with default method=6, pass=1, preset=AnimatedWebPPresetPicture, threadLevel=1.
 + (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames

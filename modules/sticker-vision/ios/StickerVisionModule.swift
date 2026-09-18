@@ -912,7 +912,7 @@ public class StickerVisionModule: Module {
       if let cached = encodeCache[cacheKey] {
         return cached
       }
-      guard let data = try? AnimatedWebPEncoder.encodeFrames(
+      guard let data = try? AnimatedWebPEncoder.encode(
         frames,
         width: 512,
         height: 512,
