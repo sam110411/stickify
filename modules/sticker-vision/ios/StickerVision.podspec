@@ -19,6 +19,7 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'SDWebImageWebPCoder'
+  s.dependency 'libwebp'
 
   s.source_files = "**/*.{h,m,swift}"
   s.pod_target_xcconfig = {

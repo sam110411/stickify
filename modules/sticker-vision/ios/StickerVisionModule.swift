@@ -378,7 +378,14 @@ public class StickerVisionModule: Module {
     return (totalSeconds.isNaN || totalSeconds <= 0.05) ? 0.0 : totalSeconds
   }
 
-  static func encodeFramesUnderBudget(frames: [SDImageFrame], maxBytes: Int = 480_000) -> Data? {
+  static let maxAnimatedWebPBytes: Int = 495_000
+
+  struct DecodedSourceFrame {
+    let ptsSec: Double
+    let rgbaData: Data
+  }
+
+  static func encodeFramesUnderBudget(frames: [SDImageFrame], maxBytes: Int = maxAnimatedWebPBytes) -> Data? {
     func test(frameList: [SDImageFrame], qualities: [Double]) -> Data? {
       for q in qualities {
         let options: [SDImageCoderOption: Any] = [.encodeCompressionQuality: q]
@@ -453,7 +460,31 @@ public class StickerVisionModule: Module {
     return nil
   }
 
-  static func recompressAnimatedWebP(data: Data, maxBytes: Int = 480_000) -> Data? {
+  static func recompressAnimatedWebP(data: Data, maxBytes: Int = maxAnimatedWebPBytes) -> Data? {
+    var width: Int32 = 0
+    var height: Int32 = 0
+    if let decodedFrames = AnimatedWebPEncoder.decodeAnimatedWebPData(data, width: &width, height: &height),
+       !decodedFrames.isEmpty {
+      let totalDurationMs: Int32
+      if let last = decodedFrames.last {
+        totalDurationMs = Int32(last.timestampMs + last.durationMs)
+      } else {
+        totalDurationMs = 5000
+      }
+
+      if let result = AnimatedWebPEncoder.searchBestQuality(
+        withFrames: decodedFrames,
+        width: width,
+        height: height,
+        endTimestampMs: totalDurationMs,
+        maxBytes: UInt(maxBytes),
+        error: nil
+      ), result.data.count <= maxBytes {
+        return result.data
+      }
+    }
+
+    // Fallback to legacy SDWebImage recompression if needed
     guard let uiImage = SDImageWebPCoder.shared.decodedImage(with: data, options: nil) else {
       return nil
     }
@@ -478,31 +509,253 @@ public class StickerVisionModule: Module {
     return nil
   }
 
-  func encodeTrayImage(uiImage: UIImage) -> Data? {
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1.0
-    format.opaque = false
-    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format)
-    let scaledImage = renderer.image { _ in
-      let aspect = uiImage.size.width / max(1.0, uiImage.size.height)
-      var drawRect = CGRect.zero
-      if aspect > 1.0 {
-        let w = 96.0 * aspect
-        drawRect = CGRect(x: (96.0 - w) / 2.0, y: 0, width: w, height: 96.0)
-      } else {
-        let h = 96.0 / aspect
-        drawRect = CGRect(x: 0, y: (96.0 - h) / 2.0, width: 96.0, height: h)
-      }
-      uiImage.draw(in: drawRect)
+  func renderPixelBufferToRGBA(
+    pixelBuffer: CVPixelBuffer,
+    transform: CGAffineTransform,
+    targetDimension: CGFloat = 512.0
+  ) -> Data? {
+    let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+    var transformed = ciImage.transformed(by: transform)
+    let extent = transformed.extent
+    if extent.origin.x != 0 || extent.origin.y != 0 {
+      transformed = transformed.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
     }
 
-    if let pngData = scaledImage.pngData(), pngData.count <= 49_000 {
-      return pngData
+    let w = transformed.extent.width
+    let h = transformed.extent.height
+    guard w > 0, h > 0 else { return nil }
+
+    // Center-crop to square
+    let cropRect: CGRect
+    if w > h {
+      cropRect = CGRect(x: (w - h) / 2.0, y: 0, width: h, height: h)
+    } else {
+      cropRect = CGRect(x: 0, y: (h - w) / 2.0, width: w, height: w)
     }
-    return scaledImage.jpegData(compressionQuality: 0.8)
+
+    let cropped = transformed.cropped(to: cropRect)
+      .transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+
+    let scale = targetDimension / cropRect.width
+    let lanczos = CIFilter.lanczosScaleTransform()
+    lanczos.inputImage = cropped
+    lanczos.scale = Float(scale)
+    lanczos.aspectRatio = 1.0
+
+    guard let outputCI = lanczos.outputImage else { return nil }
+
+    let targetSizeInt = Int(targetDimension)
+    var buffer = [UInt8](repeating: 0, count: targetSizeInt * targetSizeInt * 4)
+    let bounds = CGRect(x: 0, y: 0, width: targetDimension, height: targetDimension)
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    ciContext.render(
+      outputCI,
+      toBitmap: &buffer,
+      rowBytes: targetSizeInt * 4,
+      bounds: bounds,
+      format: .RGBA8,
+      colorSpace: srgb
+    )
+
+    return Data(buffer)
+  }
+
+  func decodeSourceFrames(
+    asset: AVAsset,
+    requestedStart: Double,
+    duration: Double
+  ) async throws -> (frames: [DecodedSourceFrame], sourceFps: Double) {
+    let tracks = try await asset.loadTracks(withMediaType: .video)
+    guard let videoTrack = tracks.first else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    let nominalFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 30.0
+    let sourceFps = (nominalFps.isNaN || nominalFps <= 0.0) ? 30.0 : Double(nominalFps)
+    let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+
+    var decodedFrames: [DecodedSourceFrame] = []
+
+    // 1. Deterministic sequential decoding via AVAssetReader
+    do {
+      let reader = try AVAssetReader(asset: asset)
+      let startTime = CMTime(seconds: requestedStart, preferredTimescale: 600)
+      let durationTime = CMTime(seconds: duration, preferredTimescale: 600)
+      reader.timeRange = CMTimeRange(start: startTime, duration: durationTime)
+
+      let outputSettings: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+      ]
+      let trackOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+      trackOutput.alwaysCopiesSampleData = false
+
+      if reader.canAdd(trackOutput) {
+        reader.add(trackOutput)
+        if reader.startReading() {
+          while reader.status == .reading {
+            guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { break }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let relativePtsSec = CMTimeGetSeconds(pts) - requestedStart
+
+            if relativePtsSec < -0.05 {
+              continue
+            }
+            if relativePtsSec > duration + 0.05 {
+              break
+            }
+
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+              continue
+            }
+
+            if let rgbaData = renderPixelBufferToRGBA(
+              pixelBuffer: pixelBuffer,
+              transform: preferredTransform,
+              targetDimension: 512.0
+            ) {
+              decodedFrames.append(DecodedSourceFrame(ptsSec: max(0.0, relativePtsSec), rgbaData: rgbaData))
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to fallback
+    }
+
+    // 2. Fallback to AVAssetImageGenerator if AVAssetReader produced no frames
+    if decodedFrames.isEmpty {
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
+      generator.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
+
+      let sampleCount = max(8, Int(duration * min(30.0, sourceFps)))
+      let step = duration / Double(sampleCount)
+
+      var cmTimes: [CMTime] = []
+      for i in 0..<sampleCount {
+        let t = requestedStart + (Double(i) * step)
+        cmTimes.append(CMTime(seconds: t, preferredTimescale: 600))
+      }
+
+      let targetSize = CGSize(width: 512, height: 512)
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = false
+      let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+
+      for await imageResult in generator.images(for: cmTimes) {
+        do {
+          let cgImage = try imageResult.image
+          let scaledImage = renderer.image { context in
+            context.cgContext.interpolationQuality = .high
+            let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
+            var drawRect = CGRect.zero
+            if aspect > 1.0 {
+              let w = 512.0 * aspect
+              drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
+            } else {
+              let h = 512.0 / aspect
+              drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: h)
+            }
+            UIImage(cgImage: cgImage).draw(in: drawRect)
+          }
+
+          if let cg = scaledImage.cgImage,
+             let dataProvider = cg.dataProvider,
+             let data = dataProvider.data as Data? {
+            let pts = Double(decodedFrames.count) * step
+            decodedFrames.append(DecodedSourceFrame(ptsSec: pts, rgbaData: data))
+          }
+        } catch {
+          continue
+        }
+      }
+    }
+
+    guard !decodedFrames.isEmpty else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    return (frames: decodedFrames, sourceFps: sourceFps)
+  }
+
+  func buildCandidateFrames(
+    sourceFrames: [DecodedSourceFrame],
+    candidateFps: Int,
+    duration: Double
+  ) -> [AnimatedWebPFrame] {
+    let targetCount = max(6, Int(round(duration * Double(candidateFps))))
+    let totalMs = Int(round(duration * 1000.0))
+    let timeStepSec = duration / Double(targetCount)
+
+    var frames: [AnimatedWebPFrame] = []
+    var prevTimestampMs = -1
+
+    for i in 0..<targetCount {
+      let targetTimeSec = Double(i) * timeStepSec
+
+      // Select frame directly against source PTS
+      var bestFrame = sourceFrames[0]
+      var minDiff = abs(sourceFrames[0].ptsSec - targetTimeSec)
+
+      for sf in sourceFrames {
+        let diff = abs(sf.ptsSec - targetTimeSec)
+        if diff < minDiff {
+          minDiff = diff
+          bestFrame = sf
+        }
+      }
+
+      var timestampMs = Int(round(Double(i) * (Double(totalMs) / Double(targetCount))))
+      if timestampMs <= prevTimestampMs {
+        timestampMs = prevTimestampMs + 1
+      }
+      prevTimestampMs = timestampMs
+
+      let nextTimestampMs = (i + 1 < targetCount)
+        ? Int(round(Double(i + 1) * (Double(totalMs) / Double(targetCount))))
+        : totalMs
+      let frameDurationMs = max(20, nextTimestampMs - timestampMs) // WhatsApp >= 20ms constraint
+
+      frames.append(AnimatedWebPFrame(
+        rgbaData: bestFrame.rgbaData,
+        timestampMs: timestampMs,
+        durationMs: frameDurationMs
+      ))
+    }
+
+    return frames
+  }
+
+  func encodeTrayImageFromRGBA(rgbaData: Data, width: Int = 512, height: Int = 512) -> Data? {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+    guard let provider = CGDataProvider(data: rgbaData as CFData),
+          let cgImage = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+          ) else {
+      return nil
+    }
+    return encodeTrayPNG(cgImage: cgImage)
   }
 
   func performVideoConversion(options: VideoConvertOptions) async throws -> [String: Any] {
+    if options.encoderEngine.lowercased() == "sdwebimage" {
+      return try await performLegacyVideoConversion(options: options)
+    }
+
     let sourceURL = try resolveURL(options.videoUri)
     let asset = AVURLAsset(url: sourceURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     let totalDurationSeconds = await Self.getVideoDuration(asset: asset)
@@ -517,7 +770,138 @@ public class StickerVisionModule: Module {
       effectiveDuration = min(5.0, max(0.5, options.duration > 0 ? options.duration : 5.0))
     }
 
-    // Default to 24 FPS for fluid animation with optimal bit budgeting
+    // 1. Decode source video once into master frames tagged with authoritative source PTS
+    let (sourceFrames, sourceFps) = try await decodeSourceFrames(
+      asset: asset,
+      requestedStart: requestedStart,
+      duration: effectiveDuration
+    )
+
+    guard !sourceFrames.isEmpty else {
+      throw StickerVisionError.decodeFailed
+    }
+
+    // 2. Determine candidate FPS list (capped by source FPS and 30 FPS maximum)
+    let maxAllowedFps = min(30, max(12, options.fps > 0 ? options.fps : 30))
+    let candidateFpsList = [30, 24, 20, 18, 15, 12].filter { $0 <= maxAllowedFps }
+    let totalMs = Int32(round(effectiveDuration * 1000.0))
+
+    var selectedFps: Int = candidateFpsList.last ?? 12
+    var selectedResult: AnimatedWebPEncodeResult? = nil
+    var evaluatedCandidates: [(fps: Int, result: AnimatedWebPEncodeResult, score: Double)] = []
+
+    // 3. Evaluate candidates on the Pareto frontier directly against source PTS
+    for candidateFps in candidateFpsList {
+      let candidateFrames = buildCandidateFrames(
+        sourceFrames: sourceFrames,
+        candidateFps: candidateFps,
+        duration: effectiveDuration
+      )
+
+      guard let encodeResult = AnimatedWebPEncoder.searchBestQuality(
+        withFrames: candidateFrames,
+        width: 512,
+        height: 512,
+        endTimestampMs: totalMs,
+        maxBytes: UInt(Self.maxAnimatedWebPBytes),
+        error: nil
+      ), encodeResult.data.count <= Self.maxAnimatedWebPBytes else {
+        continue
+      }
+
+      let q = encodeResult.quality
+      // Explicit Pareto tier thresholds:
+      let meetsTierThreshold: Bool
+      switch candidateFps {
+      case 30: meetsTierThreshold = q >= 42.0
+      case 24: meetsTierThreshold = q >= 32.0
+      case 20: meetsTierThreshold = q >= 25.0
+      case 18: meetsTierThreshold = q >= 20.0
+      case 15: meetsTierThreshold = q >= 15.0
+      default: meetsTierThreshold = true
+      }
+
+      let compositeScore = (Double(candidateFps) / 30.0) * 0.4 + (Double(q) / 100.0) * 0.6
+      evaluatedCandidates.append((fps: candidateFps, result: encodeResult, score: compositeScore))
+
+      if meetsTierThreshold {
+        selectedFps = candidateFps
+        selectedResult = encodeResult
+        break
+      }
+    }
+
+    // Fallback to highest composite score candidate if no candidate strictly met tier threshold
+    if selectedResult == nil {
+      if let best = evaluatedCandidates.max(by: { $0.score < $1.score }) {
+        selectedFps = best.fps
+        selectedResult = best.result
+      }
+    }
+
+    guard let finalResult = selectedResult,
+          finalResult.data.count <= Self.maxAnimatedWebPBytes else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    let finalData = finalResult.data
+    let outputURL = try Self.makeWebPOutputURL()
+    try finalData.write(to: outputURL, options: .atomic)
+
+    var trayUri = ""
+    if let firstFrameData = sourceFrames.first?.rgbaData,
+       let trayData = encodeTrayImageFromRGBA(rgbaData: firstFrameData, width: 512, height: 512) {
+      let trayURL = try Self.makeTrayOutputURL()
+      try trayData.write(to: trayURL, options: .atomic)
+      trayUri = trayURL.absoluteString
+    }
+
+    if trayUri.isEmpty {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      let fallbackRenderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format)
+      let fallbackImage = fallbackRenderer.image { ctx in
+        UIColor.systemPink.setFill()
+        ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 96))
+      }
+      if let fallbackData = fallbackImage.pngData() {
+        let trayURL = try Self.makeTrayOutputURL()
+        try fallbackData.write(to: trayURL, options: .atomic)
+        trayUri = trayURL.absoluteString
+      }
+    }
+
+    return [
+      "uri": outputURL.absoluteString,
+      "trayUri": trayUri,
+      "width": 512,
+      "height": 512,
+      "duration": effectiveDuration,
+      "frameCount": Int(finalResult.frameCount),
+      "size": finalData.count,
+      "isAnimated": true,
+      "fps": selectedFps,
+      "quality": Double(finalResult.quality),
+      "sourceFps": sourceFps,
+      "encoderEngine": "libwebp"
+    ]
+  }
+
+  func performLegacyVideoConversion(options: VideoConvertOptions) async throws -> [String: Any] {
+    let sourceURL = try resolveURL(options.videoUri)
+    let asset = AVURLAsset(url: sourceURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    let totalDurationSeconds = await Self.getVideoDuration(asset: asset)
+
+    let requestedStart = max(0.0, options.startTime)
+    let effectiveDuration: Double
+    if totalDurationSeconds > 0.1 {
+      let available = max(0.0, totalDurationSeconds - requestedStart)
+      let maxDuration = options.duration > 0 ? min(5.0, options.duration) : 5.0
+      effectiveDuration = min(maxDuration, max(0.5, available > 0.2 ? available : maxDuration))
+    } else {
+      effectiveDuration = min(5.0, max(0.5, options.duration > 0 ? options.duration : 5.0))
+    }
+
     let targetFps = min(30, max(12, options.fps > 0 ? options.fps : 24))
     let frameCount = max(8, Int(effectiveDuration * Double(targetFps)))
     let frameDuration = effectiveDuration / Double(frameCount)
@@ -569,7 +953,6 @@ public class StickerVisionModule: Module {
       }
     }
 
-    // Fallback to copyCGImage if images(for:) yielded no frames
     if sdFrames.isEmpty {
       for cmTime in cmTimes {
         guard let cgImage = try? generator.copyCGImage(at: cmTime, actualTime: nil) else { continue }
@@ -595,10 +978,9 @@ public class StickerVisionModule: Module {
       throw StickerVisionError.encodeFailed
     }
 
-    // Compress with GUARANTEED budget <= 480,000 bytes (WhatsApp ceiling: 500 KB / 512 KB)
-    let finalWebPData = Self.encodeFramesUnderBudget(frames: sdFrames, maxBytes: 480_000)
+    let finalWebPData = Self.encodeFramesUnderBudget(frames: sdFrames, maxBytes: Self.maxAnimatedWebPBytes)
 
-    guard let finalData = finalWebPData, finalData.count <= 490_000 else {
+    guard let finalData = finalWebPData, finalData.count <= Self.maxAnimatedWebPBytes else {
       throw StickerVisionError.encodeFailed
     }
 
@@ -620,7 +1002,9 @@ public class StickerVisionModule: Module {
       "duration": effectiveDuration,
       "frameCount": sdFrames.count,
       "size": finalData.count,
-      "isAnimated": true
+      "isAnimated": true,
+      "fps": targetFps,
+      "encoderEngine": "sdwebimage"
     ]
   }
 
@@ -774,7 +1158,7 @@ public class StickerVisionModule: Module {
       if sourceURL.pathExtension.lowercased() == "webp" {
         var rawData = try Data(contentsOf: sourceURL)
         // Ensure sticker is strictly under WhatsApp limit (500KB for animated, 100KB for static)
-        let maxAllowed = options.animated ? 490_000 : 98_000
+        let maxAllowed = options.animated ? Self.maxAnimatedWebPBytes : 98_000
         if rawData.count > maxAllowed {
           if let compressed = Self.recompressAnimatedWebP(data: rawData, maxBytes: maxAllowed) {
             rawData = compressed
@@ -899,5 +1283,6 @@ struct VideoConvertOptions: Record {
   @Field var videoUri: String
   @Field var startTime: Double = 0.0
   @Field var duration: Double = 5.0
-  @Field var fps: Int = 12
+  @Field var fps: Int = 24
+  @Field var encoderEngine: String = "libwebp"
 }

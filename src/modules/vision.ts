@@ -47,6 +47,7 @@ export type VideoConvertOptions = {
   startTime?: number;
   duration?: number;
   fps?: number;
+  encoderEngine?: 'libwebp' | 'sdwebimage';
 };
 
 export type VideoConvertResult = {
@@ -58,6 +59,10 @@ export type VideoConvertResult = {
   frameCount: number;
   size: number;
   isAnimated: boolean;
+  fps?: number;
+  quality?: number;
+  sourceFps?: number;
+  encoderEngine?: string;
 };
 
 type NativeStickerVisionModule = {
@@ -162,7 +167,8 @@ export const StickerVision = {
       videoUri: options.videoUri,
       startTime: options.startTime ?? 0.0,
       duration: options.duration ?? 5.0,
-      fps: options.fps ?? 12,
+      fps: options.fps ?? 24,
+      encoderEngine: options.encoderEngine ?? 'libwebp',
     });
   },
   exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean> {

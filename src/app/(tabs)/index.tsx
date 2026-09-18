@@ -187,6 +187,14 @@ export default function HomeScreen() {
           fps: 24,
         });
 
+        console.log('[Home] Video sticker converted:', {
+          fps: converted.fps,
+          quality: converted.quality,
+          size: converted.size,
+          frameCount: converted.frameCount,
+          engine: converted.encoderEngine,
+        });
+
         const saved = await StickerRepository.saveSticker({
           filePath: converted.uri,
           width: 512,
