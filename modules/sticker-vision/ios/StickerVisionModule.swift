@@ -385,7 +385,7 @@ public class StickerVisionModule: Module {
 
     do {
       for try await imageResult in generator.images(for: cmTimes) {
-        let cgImage = imageResult.image
+        let cgImage = try imageResult.image
         if firstCGImage == nil {
           firstCGImage = cgImage
         }
