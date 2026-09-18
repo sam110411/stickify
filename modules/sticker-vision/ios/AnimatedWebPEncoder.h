@@ -41,7 +41,22 @@ typedef NS_ENUM(NSInteger, AnimatedWebPPreset) {
 
 @interface AnimatedWebPEncoder : NSObject
 
-/// Encode an array of frames to animated WebP with specific quality, method, pass, preset and thread settings.
+/// Encode an array of frames to animated WebP with specific quality, method, pass, preset, minimizeSize, sharpYUV and thread settings.
++ (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                            width:(int)width
+                           height:(int)height
+                   endTimestampMs:(int)endTimestampMs
+                          quality:(float)quality
+                           method:(int)method
+                             pass:(int)pass
+                           preset:(AnimatedWebPPreset)preset
+                     minimizeSize:(BOOL)minimizeSize
+                         sharpYUV:(BOOL)sharpYUV
+                      threadLevel:(int)threadLevel
+                            error:(NSError * _Nullable *)error
+NS_SWIFT_NAME(encode(_:width:height:endTimestampMs:quality:method:pass:preset:minimizeSize:sharpYUV:threadLevel:));
+
+/// Encode an array of frames to animated WebP with specific quality, method, pass, preset and thread settings (defaults minimizeSize=NO, sharpYUV=YES).
 + (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
                             width:(int)width
                            height:(int)height
@@ -54,7 +69,7 @@ typedef NS_ENUM(NSInteger, AnimatedWebPPreset) {
                             error:(NSError * _Nullable *)error
 NS_SWIFT_NAME(encode(_:width:height:endTimestampMs:quality:method:pass:preset:threadLevel:));
 
-/// Convenience encodeFrames with default method=6, pass=1, preset=AnimatedWebPPresetPicture, threadLevel=1.
+/// Convenience encodeFrames with default method=5, pass=1, preset=AnimatedWebPPresetPicture, minimizeSize=NO, sharpYUV=YES, threadLevel=1.
 + (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
                             width:(int)width
                            height:(int)height
@@ -74,7 +89,7 @@ NS_SWIFT_NAME(encode(_:width:height:endTimestampMs:quality:method:pass:preset:th
                                                             preset:(AnimatedWebPPreset)preset
                                                              error:(NSError * _Nullable *)error;
 
-/// Convenience searchBestQualityWithFrames using default method=6, pass=1, preset=AnimatedWebPPresetPicture.
+/// Convenience searchBestQualityWithFrames using default method=5, pass=1, preset=AnimatedWebPPresetPicture.
 + (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
                                                              width:(int)width
                                                             height:(int)height

@@ -52,6 +52,8 @@
                            method:(int)method
                              pass:(int)pass
                            preset:(AnimatedWebPPreset)preset
+                     minimizeSize:(BOOL)minimizeSize
+                         sharpYUV:(BOOL)sharpYUV
                       threadLevel:(int)threadLevel
                             error:(NSError * _Nullable *)error {
     if (frames.count == 0 || width <= 0 || height <= 0) {
@@ -73,7 +75,7 @@
         return nil;
     }
 
-    anim_config.minimize_size = 1;
+    anim_config.minimize_size = minimizeSize ? 1 : 0;
     anim_config.allow_mixed = 1;
     anim_config.verbose = 0;
     anim_config.anim_params.loop_count = 0;       // Infinite loop for stickers
@@ -121,14 +123,14 @@
         return nil;
     }
 
-    config.method = method;             // High compression effort (default 6)
-    config.pass = pass;                 // RD-analysis passes (default 1)
-    config.thread_level = threadLevel; // Multi-threaded encoding where available (1)
-    config.use_sharp_yuv = 1;           // Sharp RGB->YUV conversion for edge crispness
-    config.autofilter = 1;              // Auto adjust filtering strength
-    config.alpha_compression = 1;       // Lossless alpha compression
-    config.alpha_filtering = 2;         // Best alpha filtering
-    config.alpha_quality = 100;         // Full alpha fidelity
+    config.method = method;                             // Compression effort (3 for search, 5 for final)
+    config.pass = pass;                                 // RD-analysis passes (1)
+    config.thread_level = threadLevel;                 // Multi-threaded encoding (1)
+    config.use_sharp_yuv = sharpYUV ? 1 : 0;           // Sharp RGB->YUV conversion (0 for search, 1 for final)
+    config.autofilter = 1;                              // Auto adjust filtering strength
+    config.alpha_compression = 1;                       // Lossless alpha compression
+    config.alpha_filtering = (method >= 5) ? 2 : 1;     // Fast alpha filtering for search, best for final
+    config.alpha_quality = 100;                         // Full alpha fidelity
 
     if (!WebPValidateConfig(&config)) {
         WebPAnimEncoderDelete(enc);
@@ -231,15 +233,41 @@
                            height:(int)height
                    endTimestampMs:(int)endTimestampMs
                           quality:(float)quality
+                           method:(int)method
+                             pass:(int)pass
+                           preset:(AnimatedWebPPreset)preset
+                      threadLevel:(int)threadLevel
                             error:(NSError * _Nullable *)error {
     return [self encodeFrames:frames
                         width:width
                        height:height
                endTimestampMs:endTimestampMs
                       quality:quality
-                       method:6
+                       method:method
+                         pass:pass
+                       preset:preset
+                 minimizeSize:NO
+                     sharpYUV:YES
+                  threadLevel:threadLevel
+                        error:error];
+}
+
++ (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                            width:(int)width
+                           height:(int)height
+                   endTimestampMs:(int)endTimestampMs
+                          quality:(float)quality
+                            error:(NSError * _Nullable *)error {
+    return [self encodeFrames:frames
+                        width:width
+                       height:height
+               endTimestampMs:endTimestampMs
+                      quality:quality
+                       method:5
                          pass:1
                        preset:AnimatedWebPPresetPicture
+                 minimizeSize:NO
+                     sharpYUV:YES
                   threadLevel:1
                         error:error];
 }
@@ -362,7 +390,7 @@
                               endTimestampMs:endTimestampMs
                                     maxBytes:maxBytes
                                   minQuality:minQuality
-                                      method:6
+                                      method:5
                                         pass:1
                                       preset:AnimatedWebPPresetPicture
                                        error:error];
@@ -380,7 +408,7 @@
                               endTimestampMs:endTimestampMs
                                     maxBytes:maxBytes
                                   minQuality:0.0f
-                                      method:6
+                                      method:5
                                         pass:1
                                       preset:AnimatedWebPPresetPicture
                                        error:error];
