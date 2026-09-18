@@ -1,9 +1,11 @@
+import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 import os
 import Photos
+import UIKit
 import Vision
 
 import ExpoModulesCore
@@ -36,6 +38,47 @@ public final class RequestRegistry: @unchecked Sendable {
 
   public func unregister(_ id: String) {
     lock.withLock { _ = $0.removeValue(forKey: id) }
+  }
+}
+
+final class VideoEditorDelegateWrapper: NSObject, UIVideoEditorControllerDelegate, UINavigationControllerDelegate {
+  private let promise: Promise
+  private var strongSelf: VideoEditorDelegateWrapper?
+
+  init(promise: Promise) {
+    self.promise = promise
+    super.init()
+    self.strongSelf = self
+  }
+
+  func present(from viewController: UIViewController, videoPath: String, maxDuration: Double) {
+    let editor = UIVideoEditorController()
+    editor.videoPath = videoPath
+    editor.videoMaximumDuration = maxDuration
+    editor.videoQuality = .typeHigh
+    editor.delegate = self
+    viewController.present(editor, animated: true)
+  }
+
+  func videoEditorController(_ editor: UIVideoEditorController, didSaveEditedVideoToPath editedVideoPath: String) {
+    editor.dismiss(animated: true) { [weak self] in
+      self?.promise.resolve(editedVideoPath)
+      self?.strongSelf = nil
+    }
+  }
+
+  func videoEditorControllerDidCancel(_ editor: UIVideoEditorController) {
+    editor.dismiss(animated: true) { [weak self] in
+      self?.promise.reject("CANCELED", "User canceled video trimming")
+      self?.strongSelf = nil
+    }
+  }
+
+  func videoEditorController(_ editor: UIVideoEditorController, didFailWithError error: Error) {
+    editor.dismiss(animated: true) { [weak self] in
+      self?.promise.reject("EDIT_FAILED", error.localizedDescription)
+      self?.strongSelf = nil
+    }
   }
 }
 
@@ -111,6 +154,44 @@ public class StickerVisionModule: Module {
       }
     }
 
+    AsyncFunction("trimVideo") { (videoUri: String, maxDuration: Double?, promise: Promise) in
+      DispatchQueue.main.async {
+        guard let currentViewController = self.appContext?.utilities?.currentViewController() else {
+          promise.reject("NO_VIEW_CONTROLLER", "Unable to find top view controller")
+          return
+        }
+        guard let url = try? self.resolveURL(videoUri) else {
+          promise.reject("INVALID_URL", "Unable to resolve video URL")
+          return
+        }
+        let path = url.path
+        guard UIVideoEditorController.canEditVideo(atPath: path) else {
+          promise.reject("CANNOT_EDIT", "Video cannot be edited")
+          return
+        }
+
+        let editor = VideoEditorDelegateWrapper(promise: promise)
+        editor.present(from: currentViewController, videoPath: path, maxDuration: maxDuration ?? 5.0)
+      }
+    }
+
+    AsyncFunction("convertVideoToAnimatedWebP") { (options: VideoConvertOptions) -> [String: Any] in
+      try await withCheckedThrowingContinuation { continuation in
+        workerQueue.async { [weak self] in
+          guard let self else {
+            continuation.resume(throwing: StickerVisionError.encodeFailed)
+            return
+          }
+          do {
+            let result = try self.performVideoConversion(options: options)
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+
     AsyncFunction("exportToWhatsApp") { (options: WhatsAppExportOptions) -> Bool in
       try await withCheckedThrowingContinuation { continuation in
         workerQueue.async { [weak self] in
@@ -127,6 +208,11 @@ public class StickerVisionModule: Module {
         }
       }
     }
+  }
+
+  static func clampDimension(_ dimension: Double?) -> CGFloat {
+    guard let dimension, dimension > 0 else { return defaultMaxDimension }
+    return min(CGFloat(dimension), maxDimensionLimit)
   }
 
   func performCrop(uri: String, x: Double, y: Double, width: Double, height: Double) throws -> [String: Any] {
@@ -185,61 +271,41 @@ public class StickerVisionModule: Module {
     return dir.appendingPathComponent("crop-\(UUID().uuidString).png")
   }
 
-  static func clampDimension(_ value: Double?) -> CGFloat {
-    guard let value, value.isFinite, value > 0 else {
-      return defaultMaxDimension
-    }
-    return min(CGFloat(value), maxDimensionLimit)
+  static func makeWebPOutputURL() throws -> URL {
+    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    let dir = caches.appendingPathComponent("stickify-animated", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("anim-\(UUID().uuidString).webp")
   }
 
-  private func process(uri: String, maxDimension: CGFloat, requestId: String) throws -> [String: Any] {
-    guard #available(iOS 17.0, *) else {
-      throw StickerVisionError.unsupportedOS
-    }
+  static func makeTrayOutputURL() throws -> URL {
+    let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    let dir = caches.appendingPathComponent("stickify-trays", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir.appendingPathComponent("tray-\(UUID().uuidString).png")
+  }
 
-    let inputURL = try resolveURL(uri)
-    let (cgImage, exifOrientation) = try loadDownscaledImage(url: inputURL, maxDimension: maxDimension)
+  func performRender(options: RenderStickerOptions) throws -> [String: Any] {
+    let sourceURL = try resolveURL(options.imageUri)
+    let (cgImage, exifOrientation) = try loadDownscaledImage(
+      url: sourceURL,
+      maxDimension: StickerVisionModule.maxDimensionLimit
+    )
 
-    let ciImage = CIImage(cgImage: cgImage)
+    let oriented = CIImage(cgImage: cgImage)
       .oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
 
-    let handler = VNImageRequestHandler(ciImage: ciImage, options: [:])
-    let request = VNGenerateForegroundInstanceMaskRequest()
-    registry.register(request, id: requestId)
+    let targetSize = CGSize(
+      width: options.targetSize ?? Double(cgImage.width),
+      height: options.targetSize ?? Double(cgImage.height)
+    )
 
-    do {
-      try handler.perform([request])
-    } catch {
-      registry.unregister(requestId)
-      throw Self.mapUnderlyingError(error)
-    }
-
-    guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
-      registry.unregister(requestId)
-      throw StickerVisionError.noSubjectFound
-    }
-
-    let maskBuffer: CVPixelBuffer
-    do {
-      maskBuffer = try observation.generateScaledMaskForImage(
-        forInstances: observation.allInstances,
-        from: handler
-      )
-    } catch {
-      registry.unregister(requestId)
-      throw Self.mapUnderlyingError(error)
-    }
-    registry.unregister(requestId)
-
-    let mask = CIImage(cvPixelBuffer: maskBuffer)
-    let filter = CIFilter.blendWithMask()
-    filter.inputImage = ciImage
-    filter.maskImage = mask
-    filter.backgroundImage = CIImage(color: .clear).cropped(to: ciImage.extent)
-
-    guard let output = filter.outputImage else {
-      throw StickerVisionError.encodeFailed
-    }
+    let renderer = StickerRenderer(ciContext: ciContext)
+    let output = try renderer.render(
+      source: oriented,
+      targetSize: targetSize,
+      options: options
+    )
 
     let outputURL = try Self.makeOutputURL()
     do {
@@ -259,6 +325,121 @@ public class StickerVisionModule: Module {
       "width": Int(output.extent.width),
       "height": Int(output.extent.height)
     ]
+  }
+
+  func performVideoConversion(options: VideoConvertOptions) throws -> [String: Any] {
+    let sourceURL = try resolveURL(options.videoUri)
+    let asset = AVURLAsset(url: sourceURL)
+    let totalDurationSeconds = CMTimeGetSeconds(asset.duration)
+
+    let requestedStart = max(0.0, options.startTime)
+    let requestedDuration = min(5.0, max(0.5, options.duration))
+    let effectiveEnd = min(totalDurationSeconds, requestedStart + requestedDuration)
+    let effectiveDuration = max(0.5, effectiveEnd - requestedStart)
+
+    let targetFps = min(20, max(8, options.fps))
+    let frameCount = max(4, Int(effectiveDuration * Double(targetFps)))
+    let frameDuration = effectiveDuration / Double(frameCount)
+
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+    generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+
+    var times: [NSValue] = []
+    for i in 0..<frameCount {
+      let timeSec = requestedStart + (Double(i) * frameDuration)
+      times.append(NSValue(time: CMTime(seconds: timeSec, preferredTimescale: 600)))
+    }
+
+    let targetSize = CGSize(width: 512, height: 512)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+
+    var sdFrames: [SDImageFrame] = []
+    var firstCGImage: CGImage? = nil
+
+    for value in times {
+      let cmTime = value.timeValue
+      guard let cgImage = try? generator.copyCGImage(at: cmTime, actualTime: nil) else {
+        continue
+      }
+      if firstCGImage == nil {
+        firstCGImage = cgImage
+      }
+
+      let scaledImage = renderer.image { _ in
+        let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
+        var drawRect = CGRect.zero
+        if aspect > 1.0 {
+          let w = 512.0 * aspect
+          drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
+        } else {
+          let h = 512.0 / aspect
+          drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: heightSquare(aspect: aspect))
+        }
+        UIImage(cgImage: cgImage).draw(in: drawRect)
+      }
+
+      sdFrames.append(SDImageFrame(image: scaledImage, duration: frameDuration))
+    }
+
+    guard !sdFrames.isEmpty, let firstCG = firstCGImage else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    // Attempt encoding with quality 0.65
+    var webpData = SDImageWebPCoder.shared.encodedData(
+      with: sdFrames,
+      loopCount: 0,
+      format: .webP,
+      options: [.encodeCompressionQuality: 0.65]
+    )
+
+    // WhatsApp limit: 500 KB. If it exceeds 480 KB, downsample or lower quality
+    if (webpData == nil || webpData!.count > 480_000) && sdFrames.count > 10 {
+      var reducedFrames: [SDImageFrame] = []
+      for (idx, frame) in sdFrames.enumerated() where idx % 2 == 0 {
+        reducedFrames.append(SDImageFrame(image: frame.image, duration: frame.duration * 2.0))
+      }
+      webpData = SDImageWebPCoder.shared.encodedData(
+        with: reducedFrames,
+        loopCount: 0,
+        format: .webP,
+        options: [.encodeCompressionQuality: 0.5]
+      )
+    }
+
+    guard let finalWebPData = webpData else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    let outputURL = try Self.makeWebPOutputURL()
+    try finalWebPData.write(to: outputURL, options: .atomic)
+
+    var trayUri = ""
+    if let trayData = encodeTrayPNG(cgImage: firstCG) {
+      let trayURL = try Self.makeTrayOutputURL()
+      try trayData.write(to: trayURL, options: .atomic)
+      trayUri = trayURL.absoluteString
+    }
+
+    return [
+      "uri": outputURL.absoluteString,
+      "trayUri": trayUri,
+      "width": 512,
+      "height": 512,
+      "duration": effectiveDuration,
+      "frameCount": sdFrames.count,
+      "size": finalWebPData.count,
+      "isAnimated": true
+    ]
+  }
+
+  private func heightSquare(aspect: CGFloat) -> CGFloat {
+    return 512.0 / aspect
   }
 
   static func mapUnderlyingError(_ error: Error) -> Error {
@@ -302,10 +483,10 @@ public class StickerVisionModule: Module {
       throw StickerVisionError.invalidInput
     }
     let resources = PHAssetResource.assetResources(for: asset)
-    guard let resource = resources.first(where: { $0.type == .photo }) ?? resources.first else {
+    guard let resource = resources.first(where: { $0.type == .video }) ?? resources.first(where: { $0.type == .photo }) ?? resources.first else {
       throw StickerVisionError.invalidInput
     }
-    let ext = resource.originalFilename.split(separator: ".").last.map(String.init) ?? "jpg"
+    let ext = resource.originalFilename.split(separator: ".").last.map(String.init) ?? "mp4"
     let destination = FileManager.default.temporaryDirectory
       .appendingPathComponent("stickify-import-\(UUID().uuidString).\(ext)")
 
@@ -394,6 +575,22 @@ public class StickerVisionModule: Module {
 
     for (index, uri) in options.stickerUris.enumerated() {
       let sourceURL = try resolveURL(uri)
+      let emojis = (options.stickerEmojis != nil && index < options.stickerEmojis!.count)
+        ? options.stickerEmojis![index]
+        : []
+
+      // If the sticker is already an animated or static WebP file, read raw bytes directly
+      if sourceURL.pathExtension.lowercased() == "webp" {
+        let rawData = try Data(contentsOf: sourceURL)
+        let base64 = rawData.base64EncodedString()
+        processedStickers.append([
+          "image_data": base64,
+          "emojis": emojis
+        ])
+        continue
+      }
+
+      // Static image fallback:
       let (cgImage, exifOrientation) = try loadDownscaledImage(url: sourceURL, maxDimension: 1024)
       let orientedImage = CIImage(cgImage: cgImage).oriented(CGImagePropertyOrientation(rawValue: exifOrientation) ?? .up)
       guard let renderedCG = ciContext.createCGImage(orientedImage, from: orientedImage.extent) else {
@@ -403,9 +600,6 @@ public class StickerVisionModule: Module {
         continue
       }
       let base64 = webpData.base64EncodedString()
-      let emojis = (options.stickerEmojis != nil && index < options.stickerEmojis!.count)
-        ? options.stickerEmojis![index]
-        : []
       processedStickers.append([
         "image_data": base64,
         "emojis": emojis
@@ -419,17 +613,27 @@ public class StickerVisionModule: Module {
     // TRAY ICON: Use provided tray or first sticker
     var trayBase64 = ""
     if let trayUri = options.trayImageUri, !trayUri.isEmpty {
-      if let trayURL = try? resolveURL(trayUri),
-         let (trayCG, _) = try? loadDownscaledImage(url: trayURL, maxDimension: 512),
-         let trayData = encodeTrayPNG(cgImage: trayCG) {
-        trayBase64 = trayData.base64EncodedString()
+      if let trayURL = try? resolveURL(trayUri) {
+        if trayURL.pathExtension.lowercased() == "png", let data = try? Data(contentsOf: trayURL) {
+          trayBase64 = data.base64EncodedString()
+        } else if let (trayCG, _) = try? loadDownscaledImage(url: trayURL, maxDimension: 512),
+                  let trayData = encodeTrayPNG(cgImage: trayCG) {
+          trayBase64 = trayData.base64EncodedString()
+        }
       }
     }
     if trayBase64.isEmpty {
-      if let firstURL = try? resolveURL(options.stickerUris[0]),
-         let (firstCG, _) = try? loadDownscaledImage(url: firstURL, maxDimension: 512),
-         let trayData = encodeTrayPNG(cgImage: firstCG) {
-        trayBase64 = trayData.base64EncodedString()
+      if let firstURL = try? resolveURL(options.stickerUris[0]) {
+        if firstURL.pathExtension.lowercased() == "webp",
+           let data = try? Data(contentsOf: firstURL),
+           let uiImage = SDImageWebPCoder.shared.decodedImage(with: data, options: nil),
+           let cg = uiImage.cgImage,
+           let trayData = encodeTrayPNG(cgImage: cg) {
+          trayBase64 = trayData.base64EncodedString()
+        } else if let (firstCG, _) = try? loadDownscaledImage(url: firstURL, maxDimension: 512),
+                  let trayData = encodeTrayPNG(cgImage: firstCG) {
+          trayBase64 = trayData.base64EncodedString()
+        }
       }
     }
 
@@ -442,7 +646,7 @@ public class StickerVisionModule: Module {
       processedStickers = Array(processedStickers.prefix(30))
     }
 
-    let packJSON: [String: Any] = [
+    var packJSON: [String: Any] = [
       "identifier": options.identifier,
       "name": options.name,
       "publisher": options.publisher,
@@ -450,6 +654,9 @@ public class StickerVisionModule: Module {
       "image_data_version": "1",
       "stickers": processedStickers
     ]
+    if options.animated {
+      packJSON["animated_sticker_pack"] = true
+    }
 
     let jsonData = try JSONSerialization.data(withJSONObject: packJSON, options: [])
 
@@ -473,4 +680,12 @@ struct WhatsAppExportOptions: Record {
   @Field var trayImageUri: String?
   @Field var stickerUris: [String] = []
   @Field var stickerEmojis: [[String]]?
+  @Field var animated: Bool = false
+}
+
+struct VideoConvertOptions: Record {
+  @Field var videoUri: String
+  @Field var startTime: Double = 0.0
+  @Field var duration: Double = 5.0
+  @Field var fps: Int = 12
 }

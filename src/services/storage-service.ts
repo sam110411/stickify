@@ -27,7 +27,8 @@ export async function persistStickerFile(tempUri: string, stickerId: string): Pr
   if (!stickersDir) return tempUri;
 
   await ensureDir(stickersDir);
-  const targetPath = `${stickersDir}${stickerId}.png`;
+  const ext = tempUri.toLowerCase().endsWith('.webp') ? 'webp' : 'png';
+  const targetPath = `${stickersDir}${stickerId}.${ext}`;
 
   if (tempUri === targetPath) {
     return targetPath;
@@ -50,7 +51,8 @@ export async function persistTrayImage(tempUri: string, packId: string): Promise
   if (!traysDir) return tempUri;
 
   await ensureDir(traysDir);
-  const targetPath = `${traysDir}${packId}.png`;
+  const ext = tempUri.toLowerCase().endsWith('.webp') ? 'webp' : 'png';
+  const targetPath = `${traysDir}${packId}.${ext}`;
 
   if (tempUri === targetPath) {
     return targetPath;

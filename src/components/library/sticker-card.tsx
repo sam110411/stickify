@@ -90,6 +90,11 @@ export const StickerCard = memo(function StickerCard({
         style={styles.image}
         priority="normal"
       />
+      {sticker.isAnimated && (
+        <View style={styles.animBadge}>
+          <SymbolView name="play.fill" size={8} tintColor="#ffffff" />
+        </View>
+      )}
       {isSelectionMode && (
         <View style={[styles.selectBadge, isSelected && styles.selectBadgeActive]}>
           {isSelected && (
@@ -143,5 +148,16 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.8,
     transform: [{ scale: 0.96 }],
+  },
+  animBadge: {
+    position: 'absolute',
+    bottom: 6,
+    right: 6,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

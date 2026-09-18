@@ -23,6 +23,8 @@ import {
   EditorHistory,
 } from '@/features/editor/editor-state';
 import { StickerRepository } from '@/db/sticker-repository';
+import { StickerRecord } from '@/db/types';
+import { ExportPromptModal } from '@/components/export/export-prompt-modal';
 import { useTheme } from '@/hooks/use-theme';
 import {
   StickerVision,
@@ -45,7 +47,6 @@ export default function EditorScreen() {
 
   const [busyRemoving, setBusyRemoving] = useState(false);
   const [busySaving, setBusySaving] = useState(false);
-  const [savedFlash, setSavedFlash] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [visionReady] = useState(isBackgroundRemovalAvailable);
   const [cropModalVisible, setCropModalVisible] = useState(false);
@@ -217,59 +218,96 @@ export default function EditorScreen() {
     }
   }, [busyRemoving, sourceImageUri, visionReady]);
 
-  const saveToPhotos = useCallback(async () => {
+  const [exportModalVisible, setExportModalVisible] = useState(false);
+  const [exportedSticker, setExportedSticker] = useState<StickerRecord | null>(null);
+
+  const handleExport = useCallback(async () => {
     if (busySaving || !activeImageUri) {
       return;
     }
     setBusySaving(true);
     setErrorText(null);
     try {
-      const permission = await MediaLibrary.requestPermissionsAsync(true);
-      if (!permission.granted && permission.status !== 'granted') {
-        Alert.alert(
-          'Photos Access Is Off',
-          'Stickify needs permission to add stickers to your photo library.',
-          [
-            { text: 'Not Now', style: 'cancel' },
-            { text: 'Open Settings', onPress: () => Linking.openSettings() },
-          ]
-        );
-        return;
-      }
-
       const options = renderOptions(historyRef.current.current, EXPORT_SIZE);
       if (!options) {
         return;
       }
       const rendered = await StickerVision.renderSticker(options);
+      let saved: StickerRecord | null = null;
       try {
-        await StickerRepository.saveSticker({
+        saved = await StickerRepository.saveSticker({
           filePath: rendered.uri,
           width: rendered.width || EXPORT_SIZE,
           height: rendered.height || EXPORT_SIZE,
           emojis: [],
+          isAnimated: false,
         });
       } catch (repoErr) {
         console.warn('[Editor] Failed to save sticker to local library:', repoErr);
       }
-      await MediaLibrary.Asset.create(rendered.uri);
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 2200);
+
+      setExportedSticker(
+        saved ?? {
+          id: `local-${Date.now()}`,
+          filePath: rendered.uri,
+          width: rendered.width || EXPORT_SIZE,
+          height: rendered.height || EXPORT_SIZE,
+          emojis: [],
+          packId: null,
+          createdAt: Date.now(),
+          isAnimated: false,
+        }
+      );
+
+      setExportModalVisible(true);
     } catch (error) {
-      console.error('[Editor] Save to photos failed:', error);
+      console.error('[Editor] Render / Export failed:', error);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       const code = parseVisionErrorCode(extractNativeMessage(error));
       if (code === 'UNSUPPORTED_OS') {
         setErrorText('Rendering is not available in this build.');
       } else {
         const msg = error instanceof Error ? error.message : String(error);
-        setErrorText(`Couldn't save: ${msg}`);
+        setErrorText(`Couldn't render sticker: ${msg}`);
       }
     } finally {
       setBusySaving(false);
     }
   }, [busySaving, activeImageUri, renderOptions]);
+
+  const handleExportWhatsApp = useCallback(async () => {
+    if (!exportedSticker) return;
+    const canOpen = await Linking.canOpenURL('whatsapp://');
+    if (!canOpen) {
+      Alert.alert('WhatsApp Not Installed', 'WhatsApp is not installed on this device.');
+      return;
+    }
+    await StickerVision.exportToWhatsApp({
+      identifier: exportedSticker.id,
+      name: 'Stickify Sticker',
+      publisher: 'Stickify',
+      trayImageUri: exportedSticker.filePath,
+      stickerUris: [exportedSticker.filePath],
+      animated: false,
+    });
+  }, [exportedSticker]);
+
+  const handleSavePhotos = useCallback(async () => {
+    if (!exportedSticker) return;
+    const permission = await MediaLibrary.requestPermissionsAsync(true);
+    if (!permission.granted && permission.status !== 'granted') {
+      Alert.alert(
+        'Photos Access Is Off',
+        'Stickify needs permission to add stickers to your photo library.',
+        [
+          { text: 'Not Now', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => Linking.openSettings() },
+        ]
+      );
+      return;
+    }
+    await MediaLibrary.Asset.create(exportedSticker.filePath);
+  }, [exportedSticker]);
 
   const close = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -367,10 +405,6 @@ export default function EditorScreen() {
           <ThemedText type="small" style={{ color: SYSTEM_ERROR_RED }}>
             {errorText}
           </ThemedText>
-        ) : savedFlash ? (
-          <ThemedText type="small" themeColor="textSecondary">
-            Saved to Photos.
-          </ThemedText>
         ) : (
           <ThemedText type="small" themeColor="textSecondary">
             Drag, pinch and rotate to place your sticker.
@@ -389,7 +423,7 @@ export default function EditorScreen() {
         onRedo={redo}
         onResetAll={resetAll}
         onCrop={() => setCropModalVisible(true)}
-        onSave={saveToPhotos}
+        onSave={handleExport}
       />
 
       <View style={[styles.footerSpacer, { paddingBottom: insets.bottom }]} />
@@ -402,6 +436,22 @@ export default function EditorScreen() {
           onCancel={() => setCropModalVisible(false)}
         />
       )}
+
+      <ExportPromptModal
+        visible={exportModalVisible}
+        stickerUri={exportedSticker?.filePath ?? null}
+        isAnimated={false}
+        onExportWhatsApp={handleExportWhatsApp}
+        onSaveInApp={() => {
+          setExportModalVisible(false);
+          close();
+        }}
+        onSavePhotos={handleSavePhotos}
+        onClose={() => {
+          setExportModalVisible(false);
+          close();
+        }}
+      />
     </View>
   );
 }

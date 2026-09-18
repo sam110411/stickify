@@ -6,6 +6,7 @@ export type StickerRecord = {
   emojis: string[];
   packId: string | null;
   createdAt: number;
+  isAnimated?: boolean;
 };
 
 export type PackRecord = {
@@ -17,6 +18,7 @@ export type PackRecord = {
   updatedAt: number;
   stickerCount?: number;
   previewUris?: string[];
+  isAnimated?: boolean;
 };
 
 export type CreateStickerInput = {
@@ -26,6 +28,7 @@ export type CreateStickerInput = {
   height: number;
   emojis?: string[];
   packId?: string | null;
+  isAnimated?: boolean;
 };
 
 export type CreatePackInput = {
@@ -33,10 +36,12 @@ export type CreatePackInput = {
   name: string;
   author?: string;
   trayImagePath?: string | null;
+  isAnimated?: boolean;
 };
 
 export type UpdatePackInput = {
   name?: string;
   author?: string;
   trayImagePath?: string | null;
+  isAnimated?: boolean;
 };

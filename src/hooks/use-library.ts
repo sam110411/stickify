@@ -122,6 +122,10 @@ export function useLibrary() {
         const stickerUris = packStickers.map((s) => s.filePath);
         const stickerEmojis = packStickers.map((s) => s.emojis);
 
+        const isPackAnimated =
+          Boolean(pack.isAnimated) ||
+          packStickers.some((s) => Boolean(s.isAnimated) || s.filePath.toLowerCase().endsWith('.webp'));
+
         await StickerVision.exportToWhatsApp({
           identifier: pack.id,
           name: pack.name,
@@ -129,6 +133,7 @@ export function useLibrary() {
           trayImageUri: pack.trayImagePath || stickerUris[0],
           stickerUris,
           stickerEmojis,
+          animated: isPackAnimated,
         });
       } catch (error) {
         console.error('[useLibrary] WhatsApp export failed:', error);
@@ -148,6 +153,9 @@ export function useLibrary() {
           return;
         }
 
+        const isAnimated =
+          Boolean(sticker.isAnimated) || sticker.filePath.toLowerCase().endsWith('.webp');
+
         await StickerVision.exportToWhatsApp({
           identifier: `single-${sticker.id}`,
           name: 'Stickify Sticker',
@@ -155,6 +163,7 @@ export function useLibrary() {
           trayImageUri: sticker.filePath,
           stickerUris: [sticker.filePath],
           stickerEmojis: [sticker.emojis],
+          animated: isAnimated,
         });
       } catch (error) {
         console.error('[useLibrary] Single sticker WhatsApp export failed:', error);

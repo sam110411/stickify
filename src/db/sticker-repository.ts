@@ -19,6 +19,7 @@ type StickerDbRow = {
   height: number;
   emojis: string;
   pack_id: string | null;
+  is_animated?: number;
   created_at: number;
 };
 
@@ -27,6 +28,7 @@ type PackDbRow = {
   name: string;
   author: string;
   tray_image_path: string | null;
+  is_animated?: number;
   created_at: number;
   updated_at: number;
   sticker_count?: number;
@@ -49,6 +51,7 @@ function mapStickerRow(row: any): StickerRecord {
     height: Number(row?.height || 512),
     emojis: Array.isArray(emojis) ? emojis : [],
     packId: row?.pack_id ? String(row.pack_id) : null,
+    isAnimated: Boolean(row?.is_animated),
     createdAt: Number(row?.created_at || Date.now()),
   };
 }
@@ -63,6 +66,7 @@ function mapPackRow(row: any): PackRecord {
     name: String(row?.name || 'Untitled Pack'),
     author: String(row?.author || 'Stickify'),
     trayImagePath: row?.tray_image_path || null,
+    isAnimated: Boolean(row?.is_animated),
     createdAt: Number(row?.created_at || Date.now()),
     updatedAt: Number(row?.updated_at || Date.now()),
     stickerCount: Number(row?.sticker_count || 0),
@@ -74,14 +78,15 @@ export const StickerRepository = {
   async saveSticker(input: CreateStickerInput): Promise<StickerRecord> {
     const db = await getDatabase();
     const id = input.id || generateId();
+    const isAnimated = input.isAnimated ?? input.filePath.toLowerCase().endsWith('.webp');
     const permanentPath = await persistStickerFile(input.filePath, id);
     const now = Date.now();
     const emojisJson = JSON.stringify(input.emojis || []);
 
     await db.runAsync(
-      `INSERT INTO stickers (id, file_path, width, height, emojis, pack_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, permanentPath, input.width, input.height, emojisJson, input.packId ?? null, now]
+      `INSERT INTO stickers (id, file_path, width, height, emojis, pack_id, is_animated, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, permanentPath, input.width, input.height, emojisJson, input.packId ?? null, isAnimated ? 1 : 0, now]
     );
 
     return {
@@ -91,6 +96,7 @@ export const StickerRepository = {
       height: input.height,
       emojis: input.emojis || [],
       packId: input.packId ?? null,
+      isAnimated,
       createdAt: now,
     };
   },
@@ -160,11 +166,12 @@ export const StickerRepository = {
     if (trayPath) {
       trayPath = await persistTrayImage(trayPath, id);
     }
+    const isAnimated = Boolean(input.isAnimated);
 
     await db.runAsync(
-      `INSERT INTO packs (id, name, author, tray_image_path, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, input.name.trim(), (input.author || 'Stickify').trim(), trayPath, now, now]
+      `INSERT INTO packs (id, name, author, tray_image_path, is_animated, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.name.trim(), (input.author || 'Stickify').trim(), trayPath, isAnimated ? 1 : 0, now, now]
     );
 
     return {
@@ -172,6 +179,7 @@ export const StickerRepository = {
       name: input.name.trim(),
       author: (input.author || 'Stickify').trim(),
       trayImagePath: trayPath,
+      isAnimated,
       createdAt: now,
       updatedAt: now,
       stickerCount: 0,
@@ -187,13 +195,14 @@ export const StickerRepository = {
         p.name,
         p.author,
         p.tray_image_path,
+        p.is_animated,
         p.created_at,
         p.updated_at,
         COUNT(s.id) AS sticker_count,
         GROUP_CONCAT(s.file_path) AS preview_uris
       FROM packs p
       LEFT JOIN stickers s ON s.pack_id = p.id
-      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.created_at, p.updated_at
+      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.is_animated, p.created_at, p.updated_at
       ORDER BY p.updated_at DESC
     `);
     return Array.isArray(rows) ? rows.map(mapPackRow) : [];
@@ -207,6 +216,7 @@ export const StickerRepository = {
         p.name,
         p.author,
         p.tray_image_path,
+        p.is_animated,
         p.created_at,
         p.updated_at,
         COUNT(s.id) AS sticker_count,
@@ -214,7 +224,7 @@ export const StickerRepository = {
       FROM packs p
       LEFT JOIN stickers s ON s.pack_id = p.id
       WHERE p.id = ?
-      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.created_at, p.updated_at
+      GROUP BY p.id, p.name, p.author, p.tray_image_path, p.is_animated, p.created_at, p.updated_at
     `, [id]);
     return row ? mapPackRow(row) : null;
   },
@@ -240,6 +250,10 @@ export const StickerRepository = {
       }
       updates.push('tray_image_path = ?');
       values.push(trayPath);
+    }
+    if (patch.isAnimated !== undefined) {
+      updates.push('is_animated = ?');
+      values.push(patch.isAnimated ? 1 : 0);
     }
 
     values.push(id);

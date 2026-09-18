@@ -39,6 +39,25 @@ export type WhatsAppExportOptions = {
   trayImageUri?: string;
   stickerUris: string[];
   stickerEmojis?: string[][];
+  animated?: boolean;
+};
+
+export type VideoConvertOptions = {
+  videoUri: string;
+  startTime?: number;
+  duration?: number;
+  fps?: number;
+};
+
+export type VideoConvertResult = {
+  uri: string;
+  trayUri: string;
+  width: number;
+  height: number;
+  duration: number;
+  frameCount: number;
+  size: number;
+  isAnimated: boolean;
 };
 
 type NativeStickerVisionModule = {
@@ -56,6 +75,8 @@ type NativeStickerVisionModule = {
     width: number,
     height: number
   ): Promise<RemoveBackgroundResult>;
+  trimVideo(videoUri: string, maxDuration?: number | null): Promise<string>;
+  convertVideoToAnimatedWebP(options: VideoConvertOptions): Promise<VideoConvertResult>;
   exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean>;
 };
 
@@ -116,6 +137,25 @@ export const StickerVision = {
       return Promise.reject(new Error('UNSUPPORTED_OS'));
     }
     return native.cropImage(uri, rect.x, rect.y, rect.width, rect.height);
+  },
+  trimVideo(videoUri: string, maxDuration: number = 5.0): Promise<string> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.trimVideo(videoUri, maxDuration);
+  },
+  convertVideoToAnimatedWebP(options: VideoConvertOptions): Promise<VideoConvertResult> {
+    const native = getNativeVision();
+    if (!native) {
+      return Promise.reject(new Error('UNSUPPORTED_OS'));
+    }
+    return native.convertVideoToAnimatedWebP({
+      videoUri: options.videoUri,
+      startTime: options.startTime ?? 0.0,
+      duration: options.duration ?? 5.0,
+      fps: options.fps ?? 12,
+    });
   },
   exportToWhatsApp(options: WhatsAppExportOptions): Promise<boolean> {
     const native = getNativeVision();

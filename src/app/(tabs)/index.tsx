@@ -3,14 +3,21 @@ import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
+  ActionSheetIOS,
+  ActivityIndicator,
   Alert,
   FlatList,
+  Linking,
+  Modal,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
 
 import { CreateStickerButton } from '@/components/create-sticker-button';
 import { EmptyState } from '@/components/empty-state';
@@ -19,8 +26,11 @@ import { StickerCard } from '@/components/library/sticker-card';
 import { PackCard } from '@/components/library/pack-card';
 import { AddToPackModal } from '@/components/library/add-to-pack-modal';
 import { CreatePackModal } from '@/components/library/create-pack-modal';
+import { ExportPromptModal } from '@/components/export/export-prompt-modal';
 import { Spacing } from '@/constants/theme';
 import { StickerRecord } from '@/db/types';
+import { StickerRepository } from '@/db/sticker-repository';
+import { StickerVision } from '@/modules/vision';
 import { useLibrary } from '@/hooks/use-library';
 import { useStickerImport } from '@/hooks/use-sticker-import';
 
@@ -92,6 +102,107 @@ export default function HomeScreen() {
     );
   };
 
+  const [videoProcessing, setVideoProcessing] = useState(false);
+  const [videoStatusText, setVideoStatusText] = useState('');
+  const [videoExportModalVisible, setVideoExportModalVisible] = useState(false);
+  const [newVideoSticker, setNewVideoSticker] = useState<StickerRecord | null>(null);
+
+  const handleCreatePress = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          options: ['Cancel', 'Photo Sticker', 'Video Sticker'],
+          cancelButtonIndex: 0,
+        },
+        (buttonIndex) => {
+          if (buttonIndex === 1) {
+            pickAndEdit();
+          } else if (buttonIndex === 2) {
+            handlePickVideo();
+          }
+        }
+      );
+    } else {
+      Alert.alert('Create Sticker', 'Choose sticker type', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Photo Sticker', onPress: pickAndEdit },
+        { text: 'Video Sticker', onPress: handlePickVideo },
+      ]);
+    }
+  };
+
+  const handlePickVideo = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted && permission.status !== 'granted') {
+        Alert.alert(
+          'Photos Access Is Off',
+          'Stickify needs access to your photos to import videos.',
+          [
+            { text: 'Not Now', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => Linking.openSettings() },
+          ]
+        );
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['videos'],
+        allowsEditing: false,
+        quality: 1,
+      });
+
+      if (result.canceled || !result.assets?.[0]) {
+        return;
+      }
+
+      const asset = result.assets[0];
+      let videoUri = asset.uri;
+      const durationMs = asset.duration ?? 0;
+
+      // If video duration is over 5 seconds (5000 ms), use native iOS trimmer
+      if (durationMs > 5000) {
+        try {
+          videoUri = await StickerVision.trimVideo(asset.uri, 5.0);
+        } catch (trimError: any) {
+          if (trimError?.message?.includes('CANCELED')) {
+            return;
+          }
+          console.warn('[Home] Video trim canceled or failed:', trimError);
+          return;
+        }
+      }
+
+      setVideoProcessing(true);
+      setVideoStatusText('Converting to animated sticker…');
+
+      const converted = await StickerVision.convertVideoToAnimatedWebP({
+        videoUri,
+        duration: 5.0,
+        fps: 12,
+      });
+
+      const saved = await StickerRepository.saveSticker({
+        filePath: converted.uri,
+        width: 512,
+        height: 512,
+        emojis: [],
+        isAnimated: true,
+      });
+
+      await refresh();
+      setNewVideoSticker(saved);
+      setVideoExportModalVisible(true);
+    } catch (error) {
+      console.error('[Home] Video sticker creation failed:', error);
+      Alert.alert('Conversion Failed', 'Could not create video sticker from this video.');
+    } finally {
+      setVideoProcessing(false);
+      setVideoStatusText('');
+    }
+  };
+
   const handleBulkAddToPack = () => {
     if (selectedIds.size === 0) return;
     setAddToPackVisible(true);
@@ -109,7 +220,7 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.ctaContainer}>
-        <CreateStickerButton onPress={pickAndEdit} disabled={isPicking} />
+        <CreateStickerButton onPress={handleCreatePress} disabled={isPicking || videoProcessing} />
       </View>
 
       {/* Segmented Switch */}
@@ -328,6 +439,44 @@ export default function HomeScreen() {
           }
         }}
       />
+
+      {/* Video Processing Modal */}
+      <Modal visible={videoProcessing} transparent animationType="fade">
+        <View style={styles.loadingOverlay}>
+          <View style={styles.loadingCard}>
+            <ActivityIndicator size="large" color="#ff375f" />
+            <ThemedText type="smallBold" style={{ marginTop: 14 }}>
+              {videoStatusText || 'Processing video…'}
+            </ThemedText>
+            <ThemedText themeColor="textSecondary" style={{ fontSize: 12, marginTop: 4 }}>
+              Generating WhatsApp animated sticker
+            </ThemedText>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Video Export Prompt Modal */}
+      <ExportPromptModal
+        visible={videoExportModalVisible}
+        stickerUri={newVideoSticker?.filePath ?? null}
+        isAnimated={true}
+        onExportWhatsApp={async () => {
+          if (newVideoSticker) {
+            await exportSingleStickerToWhatsApp(newVideoSticker);
+          }
+        }}
+        onSaveInApp={() => setVideoExportModalVisible(false)}
+        onSavePhotos={async () => {
+          if (!newVideoSticker) return;
+          const permission = await MediaLibrary.requestPermissionsAsync(true);
+          if (!permission.granted && permission.status !== 'granted') {
+            Alert.alert('Photos Access Is Off', 'Permission required to save to photos.');
+            return;
+          }
+          await MediaLibrary.Asset.create(newVideoSticker.filePath);
+        }}
+        onClose={() => setVideoExportModalVisible(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -429,5 +578,23 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.6,
+  },
+  loadingOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  loadingCard: {
+    width: '100%',
+    maxWidth: 280,
+    backgroundColor: '#1c1c1e',
+    borderRadius: 20,
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
 });
