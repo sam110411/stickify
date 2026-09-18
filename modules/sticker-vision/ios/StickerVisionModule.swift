@@ -473,7 +473,7 @@ public class StickerVisionModule: Module {
       }
 
       if let result = try? AnimatedWebPEncoder.searchBestQuality(
-        withFrames: decodedFrames,
+        with: decodedFrames,
         width: width,
         height: height,
         endTimestampMs: totalDurationMs,
@@ -822,7 +822,7 @@ public class StickerVisionModule: Module {
       )
 
       guard let encodeResult = try? AnimatedWebPEncoder.searchBestQuality(
-        withFrames: candidateFrames,
+        with: candidateFrames,
         width: 512,
         height: 512,
         endTimestampMs: totalMs,

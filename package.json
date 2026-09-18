@@ -1,7 +1,7 @@
 {
   "name": "stickify",
   "main": "expo-router/entry",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "dependencies": {
     "@react-native-community/slider": "5.2.0",
     "expo": "~57.0.15",
