@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import os
 import Photos
+import QuartzCore
 import UIKit
 import Vision
 
@@ -463,21 +464,21 @@ public class StickerVisionModule: Module {
   static func recompressAnimatedWebP(data: Data, maxBytes: Int = maxAnimatedWebPBytes) -> Data? {
     var width: Int32 = 0
     var height: Int32 = 0
-    if let decodedFrames = try? AnimatedWebPEncoder.decodeAnimatedWebPData(data, width: &width, height: &height),
-       !decodedFrames.isEmpty {
-      let totalDurationMs: Int32
-      if let last = decodedFrames.last {
-        totalDurationMs = Int32(last.timestampMs + last.durationMs)
-      } else {
-        totalDurationMs = 5000
-      }
-
+    var totalDurationMs: Int32 = 0
+    if let decodedFrames = try? AnimatedWebPEncoder.decodeAnimatedWebPData(
+      data,
+      width: &width,
+      height: &height,
+      totalDurationMs: &totalDurationMs
+    ), !decodedFrames.isEmpty {
+      let endMs = totalDurationMs > 0 ? totalDurationMs : 5000
       if let result = try? AnimatedWebPEncoder.searchBestQuality(
         with: decodedFrames,
         width: width,
         height: height,
-        endTimestampMs: totalDurationMs,
-        maxBytes: UInt(maxBytes)
+        endTimestampMs: endMs,
+        maxBytes: UInt(maxBytes),
+        minQuality: 0.0
       ), result.data.count <= maxBytes {
         return result.data
       }
@@ -563,58 +564,128 @@ public class StickerVisionModule: Module {
   func decodeSourceFrames(
     asset: AVAsset,
     requestedStart: Double,
-    duration: Double
-  ) async throws -> (frames: [DecodedSourceFrame], sourceFps: Double) {
+    duration: Double,
+    maxCandidateFps: Int
+  ) async throws -> (frames: [DecodedSourceFrame], sourceFps: Double, effectiveCandidates: [Int]) {
     let tracks = try await asset.loadTracks(withMediaType: .video)
     guard let videoTrack = tracks.first else {
       throw StickerVisionError.decodeFailed
     }
 
     let nominalFps = (try? await videoTrack.load(.nominalFrameRate)) ?? 30.0
-    let sourceFps = (nominalFps.isNaN || nominalFps <= 0.0) ? 30.0 : Double(nominalFps)
+    let initialSourceFps = (nominalFps.isNaN || nominalFps <= 0.0) ? 30.0 : Double(nominalFps)
     let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
 
-    var decodedFrames: [DecodedSourceFrame] = []
+    let decodeStartTime = CACurrentMediaTime()
 
-    // 1. Deterministic sequential decoding via AVAssetReader
+    // Pass 1: Fast sequential scan to collect exact source presentation timestamps (PTS)
+    var sourcePtsList: [Double] = []
     do {
-      let reader = try AVAssetReader(asset: asset)
+      let reader1 = try AVAssetReader(asset: asset)
       let startTime = CMTime(seconds: requestedStart, preferredTimescale: 600)
       let durationTime = CMTime(seconds: duration, preferredTimescale: 600)
-      reader.timeRange = CMTimeRange(start: startTime, duration: durationTime)
+      reader1.timeRange = CMTimeRange(start: startTime, duration: durationTime)
 
       let outputSettings: [String: Any] = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
       ]
-      let trackOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
-      trackOutput.alwaysCopiesSampleData = false
+      let trackOutput1 = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+      trackOutput1.alwaysCopiesSampleData = false
 
-      if reader.canAdd(trackOutput) {
-        reader.add(trackOutput)
-        if reader.startReading() {
-          while reader.status == .reading {
-            guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { break }
+      if reader1.canAdd(trackOutput1) {
+        reader1.add(trackOutput1)
+        if reader1.startReading() {
+          while reader1.status == .reading {
+            guard let sampleBuffer = trackOutput1.copyNextSampleBuffer() else { break }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let relativePtsSec = CMTimeGetSeconds(pts) - requestedStart
+            if relativePtsSec < -0.05 { continue }
+            if relativePtsSec > duration + 0.05 { break }
+            sourcePtsList.append(max(0.0, relativePtsSec))
+          }
+        }
+      }
+    } catch {
+      // Pass 1 error handled below
+    }
+
+    // Determine effective source cadence from decoded PTS (VFR-safe)
+    let effectiveSourceFps: Double
+    if sourcePtsList.count >= 2, let first = sourcePtsList.first, let last = sourcePtsList.last, (last - first) > 0.05 {
+      effectiveSourceFps = Double(sourcePtsList.count - 1) / (last - first)
+    } else {
+      effectiveSourceFps = initialSourceFps
+    }
+
+    // Clamped candidate FPS list: strictly <= effectiveSourceFps + 0.5 (prevent upsampling low-FPS source)
+    let maxAllowed = min(Double(maxCandidateFps), effectiveSourceFps + 0.5)
+    let allTiers = [30, 24, 20, 18, 15, 12, 10, 8]
+    let candidateFpsList = allTiers.filter { Double($0) <= maxAllowed }
+    let effectiveCandidates = candidateFpsList.isEmpty ? [allTiers.last!] : candidateFpsList
+
+    // Determine the exact source frame indices needed across all candidate timelines
+    var neededIndices = Set<Int>()
+    if !sourcePtsList.isEmpty {
+      for candidateFps in effectiveCandidates {
+        let count = max(6, Int(round(duration * Double(candidateFps))))
+        let step = duration / Double(count)
+        for i in 0..<count {
+          let targetSec = Double(i) * step
+          var bestIdx = 0
+          var minDiff = abs(sourcePtsList[0] - targetSec)
+          for (idx, pts) in sourcePtsList.enumerated() {
+            let diff = abs(pts - targetSec)
+            if diff < minDiff {
+              minDiff = diff
+              bestIdx = idx
+            }
+          }
+          neededIndices.insert(bestIdx)
+        }
+      }
+    }
+
+    var decodedFrames: [DecodedSourceFrame] = []
+
+    // Pass 2: Sequential AVAssetReader decompression - ONLY render needed candidate frames
+    do {
+      let reader2 = try AVAssetReader(asset: asset)
+      let startTime = CMTime(seconds: requestedStart, preferredTimescale: 600)
+      let durationTime = CMTime(seconds: duration, preferredTimescale: 600)
+      reader2.timeRange = CMTimeRange(start: startTime, duration: durationTime)
+
+      let outputSettings: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+      ]
+      let trackOutput2 = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+      trackOutput2.alwaysCopiesSampleData = false
+
+      if reader2.canAdd(trackOutput2) {
+        reader2.add(trackOutput2)
+        if reader2.startReading() {
+          var frameIdx = 0
+          while reader2.status == .reading {
+            guard let sampleBuffer = trackOutput2.copyNextSampleBuffer() else { break }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let relativePtsSec = CMTimeGetSeconds(pts) - requestedStart
 
-            if relativePtsSec < -0.05 {
-              continue
-            }
-            if relativePtsSec > duration + 0.05 {
-              break
-            }
+            if relativePtsSec < -0.05 { continue }
+            if relativePtsSec > duration + 0.05 { break }
 
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-              continue
+            let isNeeded = neededIndices.isEmpty || neededIndices.contains(frameIdx)
+            if isNeeded {
+              autoreleasepool {
+                if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+                   let rgbaData = renderPixelBufferToRGBA(
+                     pixelBuffer: pixelBuffer,
+                     transform: preferredTransform,
+                     targetDimension: 512.0
+                   ) {
+                  decodedFrames.append(DecodedSourceFrame(ptsSec: max(0.0, relativePtsSec), rgbaData: rgbaData))
+                }
+              }
             }
-
-            if let rgbaData = renderPixelBufferToRGBA(
-              pixelBuffer: pixelBuffer,
-              transform: preferredTransform,
-              targetDimension: 512.0
-            ) {
-              decodedFrames.append(DecodedSourceFrame(ptsSec: max(0.0, relativePtsSec), rgbaData: rgbaData))
-            }
+            frameIdx += 1
           }
         }
       }
@@ -622,14 +693,14 @@ public class StickerVisionModule: Module {
       // Fall through to fallback
     }
 
-    // 2. Fallback to AVAssetImageGenerator if AVAssetReader produced no frames
+    // Emergency Fallback to AVAssetImageGenerator if AVAssetReader produced no frames
     if decodedFrames.isEmpty {
       let generator = AVAssetImageGenerator(asset: asset)
       generator.appliesPreferredTrackTransform = true
-      generator.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
-      generator.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
+      generator.requestedTimeToleranceBefore = .zero
+      generator.requestedTimeToleranceAfter = .zero
 
-      let sampleCount = max(8, Int(duration * min(30.0, sourceFps)))
+      let sampleCount = max(8, Int(duration * min(30.0, effectiveSourceFps)))
       let step = duration / Double(sampleCount)
 
       var cmTimes: [CMTime] = []
@@ -677,7 +748,16 @@ public class StickerVisionModule: Module {
       throw StickerVisionError.decodeFailed
     }
 
-    return (frames: decodedFrames, sourceFps: sourceFps)
+    let decodeDuration = CACurrentMediaTime() - decodeStartTime
+    #if DEBUG
+    print(String(format: "[WebP] decoded source frames=%d (rendered=%d) sourceFps=%.2f time=%.2fs",
+                 sourcePtsList.count > 0 ? sourcePtsList.count : decodedFrames.count,
+                 decodedFrames.count,
+                 effectiveSourceFps,
+                 decodeDuration))
+    #endif
+
+    return (frames: decodedFrames, sourceFps: effectiveSourceFps, effectiveCandidates: effectiveCandidates)
   }
 
   func buildCandidateFrames(
@@ -713,19 +793,27 @@ public class StickerVisionModule: Module {
       }
       prevTimestampMs = timestampMs
 
-      let nextTimestampMs = (i + 1 < targetCount)
-        ? Int(round(Double(i + 1) * (Double(totalMs) / Double(targetCount))))
-        : totalMs
-      let frameDurationMs = max(20, nextTimestampMs - timestampMs) // WhatsApp >= 20ms constraint
-
       frames.append(AnimatedWebPFrame(
         rgbaData: bestFrame.rgbaData,
-        timestampMs: timestampMs,
-        durationMs: frameDurationMs
+        timestampMs: timestampMs
       ))
     }
 
     return frames
+  }
+
+  static func tierThresholdQuality(for fps: Int) -> Float {
+    switch fps {
+    case 30: return 42.0
+    case 24: return 32.0
+    case 20: return 25.0
+    case 18: return 20.0
+    case 15: return 15.0
+    case 12: return 12.0
+    case 10: return 10.0
+    case 8:  return 5.0
+    default: return 5.0
+    }
   }
 
   func encodeTrayImageFromRGBA(rgbaData: Data, width: Int = 512, height: Int = 512) -> Data? {
@@ -779,6 +867,7 @@ public class StickerVisionModule: Module {
       return try await performLegacyVideoConversion(options: options)
     }
 
+    let conversionStartTime = CACurrentMediaTime()
     let sourceURL = try resolveURL(options.videoUri)
     let asset = AVURLAsset(url: sourceURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     let totalDurationSeconds = await Self.getVideoDuration(asset: asset)
@@ -793,82 +882,205 @@ public class StickerVisionModule: Module {
       effectiveDuration = min(5.0, max(0.5, options.duration > 0 ? options.duration : 5.0))
     }
 
-    // 1. Decode source video once into master frames tagged with authoritative source PTS
-    let (sourceFrames, sourceFps) = try await decodeSourceFrames(
+    let maxRequestedFps = min(30, max(8, options.fps > 0 ? options.fps : 30))
+
+    // 1. Decode source video, calculate PTS cadence, and render only needed frames
+    let (sourceFrames, sourceFps, effectiveCandidates) = try await decodeSourceFrames(
       asset: asset,
       requestedStart: requestedStart,
-      duration: effectiveDuration
+      duration: effectiveDuration,
+      maxCandidateFps: maxRequestedFps
     )
 
     guard !sourceFrames.isEmpty else {
       throw StickerVisionError.decodeFailed
     }
 
-    // 2. Determine candidate FPS list (capped by source FPS and 30 FPS maximum)
-    let maxAllowedFps = min(30, max(12, options.fps > 0 ? options.fps : 30))
-    let candidateFpsList = [30, 24, 20, 18, 15, 12].filter { $0 <= maxAllowedFps }
     let totalMs = Int32(round(effectiveDuration * 1000.0))
 
-    var selectedFps: Int = candidateFpsList.last ?? 12
-    var selectedResult: AnimatedWebPEncodeResult? = nil
-    var evaluatedCandidates: [(fps: Int, result: AnimatedWebPEncodeResult, score: Double)] = []
+    // 2. In-memory cache for (fps, quality) encode results during this single conversion
+    var encodeCache: [String: (data: Data, quality: Float, size: Int)] = [:]
 
-    // 3. Evaluate candidates on the Pareto frontier directly against source PTS
-    for candidateFps in candidateFpsList {
+    func encodeOrLookup(
+      fps: Int,
+      frames: [AnimatedWebPFrame],
+      quality: Float,
+      pass: Int32 = 1,
+      preset: AnimatedWebPPreset = .picture
+    ) -> (data: Data, quality: Float, size: Int)? {
+      let cacheKey = "\(fps)_\(Int(round(quality * 10.0)))_\(pass)"
+      if let cached = encodeCache[cacheKey] {
+        return cached
+      }
+      guard let data = try? AnimatedWebPEncoder.encodeFrames(
+        frames,
+        width: 512,
+        height: 512,
+        endTimestampMs: totalMs,
+        quality: quality,
+        method: 6,
+        pass: pass,
+        preset: preset,
+        threadLevel: 1
+      ) else {
+        return nil
+      }
+      let result = (data: data, quality: quality, size: data.count)
+      encodeCache[cacheKey] = result
+      return result
+    }
+
+    // 3. Stage 1 — Cheap FPS eligibility probes (descending order)
+    var winningFps: Int? = nil
+    var winningFrames: [AnimatedWebPFrame]? = nil
+    var winningProbeThreshold: Float = 0.0
+    var winningProbeData: Data? = nil
+
+    for candidateFps in effectiveCandidates {
+      let probeQ = Self.tierThresholdQuality(for: candidateFps)
       let candidateFrames = buildCandidateFrames(
         sourceFrames: sourceFrames,
         candidateFps: candidateFps,
         duration: effectiveDuration
       )
 
-      guard let encodeResult = try? AnimatedWebPEncoder.searchBestQuality(
-        with: candidateFrames,
-        width: 512,
-        height: 512,
-        endTimestampMs: totalMs,
-        maxBytes: UInt(Self.maxAnimatedWebPBytes)
-      ), encodeResult.data.count <= Self.maxAnimatedWebPBytes else {
+      let probeStart = CACurrentMediaTime()
+      guard let probeResult = encodeOrLookup(
+        fps: candidateFps,
+        frames: candidateFrames,
+        quality: probeQ,
+        pass: 1,
+        preset: .picture
+      ) else {
         continue
       }
+      let probeElapsed = CACurrentMediaTime() - probeStart
+      let passed = probeResult.size <= Self.maxAnimatedWebPBytes
 
-      let q = encodeResult.quality
-      // Explicit Pareto tier thresholds:
-      let meetsTierThreshold: Bool
-      switch candidateFps {
-      case 30: meetsTierThreshold = q >= 42.0
-      case 24: meetsTierThreshold = q >= 32.0
-      case 20: meetsTierThreshold = q >= 25.0
-      case 18: meetsTierThreshold = q >= 20.0
-      case 15: meetsTierThreshold = q >= 15.0
-      default: meetsTierThreshold = true
-      }
+      #if DEBUG
+      let statusStr = passed ? "PASS" : "FAIL"
+      print(String(format: "[WebP] probe %dfps q=%.1f frames=%d size=%d time=%.2fs %@",
+                   candidateFps, probeQ, candidateFrames.count, probeResult.size, probeElapsed, statusStr))
+      #endif
 
-      let fpsRatio: Double = Double(candidateFps) / 30.0
-      let qualityRatio: Double = Double(q) / 100.0
-      let compositeScore: Double = (fpsRatio * 0.4) + (qualityRatio * 0.6)
-      evaluatedCandidates.append((fps: candidateFps, result: encodeResult, score: compositeScore))
-
-      if meetsTierThreshold {
-        selectedFps = candidateFps
-        selectedResult = encodeResult
+      if passed {
+        winningFps = candidateFps
+        winningFrames = candidateFrames
+        winningProbeThreshold = probeQ
+        winningProbeData = probeResult.data
         break
       }
     }
 
-    // Fallback to highest composite score candidate if no candidate strictly met tier threshold
-    if selectedResult == nil {
-      if let best = evaluatedCandidates.max(by: { $0.score < $1.score }) {
-        selectedFps = best.fps
-        selectedResult = best.result
-      }
+    // Fallback to lowest candidate if none met its tier threshold
+    if winningFps == nil {
+      let fallbackFps = effectiveCandidates.last ?? 8
+      winningFps = fallbackFps
+      winningFrames = buildCandidateFrames(
+        sourceFrames: sourceFrames,
+        candidateFps: fallbackFps,
+        duration: effectiveDuration
+      )
+      winningProbeThreshold = 5.0
     }
 
-    guard let finalResult = selectedResult,
-          finalResult.data.count <= Self.maxAnimatedWebPBytes else {
+    guard let selectedFps = winningFps, let selectedFrames = winningFrames else {
       throw StickerVisionError.encodeFailed
     }
 
-    let finalData = finalResult.data
+    // 4. Stage 2 — Optimize quality ONLY for the winning FPS tier
+    var bestData: Data? = winningProbeData
+    var bestQuality: Float = winningProbeThreshold
+
+    // Step A: Test Q100 first
+    let q100Start = CACurrentMediaTime()
+    if let q100Result = encodeOrLookup(
+      fps: selectedFps,
+      frames: selectedFrames,
+      quality: 100.0,
+      pass: 1,
+      preset: .picture
+    ) {
+      let q100Elapsed = CACurrentMediaTime() - q100Start
+      #if DEBUG
+      print(String(format: "[WebP] refine %dfps q=100.0 size=%d time=%.2fs",
+                   selectedFps, q100Result.size, q100Elapsed))
+      #endif
+      if q100Result.size <= Self.maxAnimatedWebPBytes {
+        bestData = q100Result.data
+        bestQuality = 100.0
+      }
+    }
+
+    // Step B: If Q100 didn't fit, binary search in [winningProbeThreshold, 100.0]
+    if bestQuality < 99.5 {
+      var low = winningProbeThreshold
+      var high: Float = 100.0
+
+      for _ in 0..<7 {
+        let mid = (low + high) / 2.0
+        let stepStart = CACurrentMediaTime()
+        guard let midResult = encodeOrLookup(
+          fps: selectedFps,
+          frames: selectedFrames,
+          quality: mid,
+          pass: 1,
+          preset: .picture
+        ) else {
+          break
+        }
+        let stepElapsed = CACurrentMediaTime() - stepStart
+        #if DEBUG
+        print(String(format: "[WebP] refine %dfps q=%.1f size=%d time=%.2fs",
+                     selectedFps, mid, midResult.size, stepElapsed))
+        #endif
+
+        if midResult.size <= Self.maxAnimatedWebPBytes {
+          bestData = midResult.data
+          bestQuality = mid
+          low = mid
+        } else {
+          high = mid
+        }
+      }
+
+      // Step C: Small local boundary sweep around upper threshold
+      if bestQuality < 99.0 {
+        let sweepStep = (high - bestQuality) * 0.5
+        if sweepStep >= 0.4 {
+          let sweepQ = bestQuality + sweepStep
+          let sweepStart = CACurrentMediaTime()
+          if let sweepResult = encodeOrLookup(
+            fps: selectedFps,
+            frames: selectedFrames,
+            quality: sweepQ,
+            pass: 1,
+            preset: .picture
+          ) {
+            let sweepElapsed = CACurrentMediaTime() - sweepStart
+            #if DEBUG
+            print(String(format: "[WebP] sweep %dfps q=%.1f size=%d time=%.2fs",
+                         selectedFps, sweepQ, sweepResult.size, sweepElapsed))
+            #endif
+            if sweepResult.size <= Self.maxAnimatedWebPBytes {
+              bestData = sweepResult.data
+              bestQuality = sweepQ
+            }
+          }
+        }
+      }
+    }
+
+    guard let finalData = bestData, finalData.count <= Self.maxAnimatedWebPBytes else {
+      throw StickerVisionError.encodeFailed
+    }
+
+    let totalConversionElapsed = CACurrentMediaTime() - conversionStartTime
+    #if DEBUG
+    print(String(format: "[WebP] final fps=%d q=%.1f size=%d total=%.2fs",
+                 selectedFps, bestQuality, finalData.count, totalConversionElapsed))
+    #endif
+
     let outputURL = try Self.makeWebPOutputURL()
     try finalData.write(to: outputURL, options: .atomic)
 
@@ -901,11 +1113,11 @@ public class StickerVisionModule: Module {
       "width": 512,
       "height": 512,
       "duration": effectiveDuration,
-      "frameCount": Int(finalResult.frameCount),
+      "frameCount": selectedFrames.count,
       "size": finalData.count,
       "isAnimated": true,
       "fps": selectedFps,
-      "quality": Double(finalResult.quality),
+      "quality": Double(bestQuality),
       "sourceFps": sourceFps,
       "encoderEngine": "libwebp"
     ]

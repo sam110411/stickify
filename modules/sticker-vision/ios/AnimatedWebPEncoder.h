@@ -9,15 +9,22 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, AnimatedWebPPreset) {
+    AnimatedWebPPresetDefault = 0,
+    AnimatedWebPPresetPicture = 1,
+    AnimatedWebPPresetPhoto = 2,
+    AnimatedWebPPresetDrawing = 3,
+    AnimatedWebPPresetIcon = 4,
+    AnimatedWebPPresetText = 5
+};
+
 @interface AnimatedWebPFrame : NSObject
 
 @property (nonatomic, strong) NSData *rgbaData;
 @property (nonatomic, assign) NSInteger timestampMs;
-@property (nonatomic, assign) NSInteger durationMs;
 
 - (instancetype)initWithRGBAData:(NSData *)rgbaData
-                     timestampMs:(NSInteger)timestampMs
-                      durationMs:(NSInteger)durationMs;
+                     timestampMs:(NSInteger)timestampMs;
 
 @end
 
@@ -34,7 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface AnimatedWebPEncoder : NSObject
 
-/// Encode an array of frames to animated WebP with specific quality and libwebp settings.
+/// Encode an array of frames to animated WebP with specific quality, method, pass, preset and thread settings.
 + (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
                             width:(int)width
                            height:(int)height
@@ -42,10 +49,40 @@ NS_ASSUME_NONNULL_BEGIN
                           quality:(float)quality
                            method:(int)method
                              pass:(int)pass
+                           preset:(AnimatedWebPPreset)preset
                       threadLevel:(int)threadLevel
                             error:(NSError * _Nullable *)error;
 
-/// Optimize quality across 0...100 (testing Q100 first, then 7-8 binary search steps and boundary sweep) to hit <= maxBytes.
+/// Convenience encodeFrames with default method=6, pass=1, preset=AnimatedWebPPresetPicture, threadLevel=1.
++ (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                            width:(int)width
+                           height:(int)height
+                   endTimestampMs:(int)endTimestampMs
+                          quality:(float)quality
+                            error:(NSError * _Nullable *)error;
+
+/// Optimize quality across minQuality...100 (testing Q100 first, then binary search steps and boundary sweep) to hit <= maxBytes.
++ (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                                                             width:(int)width
+                                                            height:(int)height
+                                                    endTimestampMs:(int)endTimestampMs
+                                                          maxBytes:(NSUInteger)maxBytes
+                                                        minQuality:(float)minQuality
+                                                            method:(int)method
+                                                              pass:(int)pass
+                                                            preset:(AnimatedWebPPreset)preset
+                                                             error:(NSError * _Nullable *)error;
+
+/// Convenience searchBestQualityWithFrames using default method=6, pass=1, preset=AnimatedWebPPresetPicture.
++ (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                                                             width:(int)width
+                                                            height:(int)height
+                                                    endTimestampMs:(int)endTimestampMs
+                                                          maxBytes:(NSUInteger)maxBytes
+                                                        minQuality:(float)minQuality
+                                                             error:(NSError * _Nullable *)error;
+
+/// Legacy compatibility convenience method (minQuality = 0.0)
 + (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
                                                              width:(int)width
                                                             height:(int)height
@@ -57,9 +94,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSArray<AnimatedWebPFrame *> *)decodeAnimatedWebPData:(NSData *)webpData
                                                             width:(int * _Nullable)outWidth
                                                            height:(int * _Nullable)outHeight
+                                                   totalDurationMs:(int * _Nullable)outTotalDurationMs
                                                             error:(NSError * _Nullable *)error;
 
-/// Calculate perceptual SSIM (Structural Similarity Index) between two 512x512 RGBA frames.
+/// Diagnostic calculation of luminance similarity between two 512x512 RGBA frames.
 + (float)calculateSSIMBetween:(NSData *)dataA
                           and:(NSData *)dataB
                         width:(int)width

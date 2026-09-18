@@ -184,7 +184,7 @@ export default function HomeScreen() {
         const converted = await StickerVision.convertVideoToAnimatedWebP({
           videoUri,
           duration: 5.0,
-          fps: 24,
+          fps: 30,
         });
 
         console.log('[Home] Video sticker converted:', {

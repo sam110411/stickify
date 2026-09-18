@@ -28,13 +28,11 @@
 @implementation AnimatedWebPFrame
 
 - (instancetype)initWithRGBAData:(NSData *)rgbaData
-                     timestampMs:(NSInteger)timestampMs
-                      durationMs:(NSInteger)durationMs {
+                     timestampMs:(NSInteger)timestampMs {
     self = [super init];
     if (self) {
         _rgbaData = rgbaData;
         _timestampMs = timestampMs;
-        _durationMs = durationMs;
     }
     return self;
 }
@@ -53,6 +51,7 @@
                           quality:(float)quality
                            method:(int)method
                              pass:(int)pass
+                           preset:(AnimatedWebPPreset)preset
                       threadLevel:(int)threadLevel
                             error:(NSError * _Nullable *)error {
     if (frames.count == 0 || width <= 0 || height <= 0) {
@@ -101,8 +100,18 @@
         return nil;
     }
 
+    WebPPreset webpPreset = WEBP_PRESET_DEFAULT;
+    switch (preset) {
+        case AnimatedWebPPresetPicture: webpPreset = WEBP_PRESET_PICTURE; break;
+        case AnimatedWebPPresetPhoto:   webpPreset = WEBP_PRESET_PHOTO; break;
+        case AnimatedWebPPresetDrawing: webpPreset = WEBP_PRESET_DRAWING; break;
+        case AnimatedWebPPresetIcon:    webpPreset = WEBP_PRESET_ICON; break;
+        case AnimatedWebPPresetText:    webpPreset = WEBP_PRESET_TEXT; break;
+        default:                        webpPreset = WEBP_PRESET_DEFAULT; break;
+    }
+
     float clampedQuality = fminf(100.0f, fmaxf(0.0f, quality));
-    if (!WebPConfigPreset(&config, WEBP_PRESET_DEFAULT, clampedQuality)) {
+    if (!WebPConfigPreset(&config, webpPreset, clampedQuality)) {
         WebPAnimEncoderDelete(enc);
         if (error) {
             *error = [NSError errorWithDomain:@"AnimatedWebPEncoder"
@@ -112,8 +121,8 @@
         return nil;
     }
 
-    config.method = method;             // Highest compression effort (6)
-    config.pass = pass;                 // Multi-pass RD-analysis (10)
+    config.method = method;             // High compression effort (default 6)
+    config.pass = pass;                 // RD-analysis passes (default 1)
     config.thread_level = threadLevel; // Multi-threaded encoding where available (1)
     config.use_sharp_yuv = 1;           // Sharp RGB->YUV conversion for edge crispness
     config.autofilter = 1;              // Auto adjust filtering strength
@@ -217,11 +226,33 @@
     return resultData;
 }
 
++ (nullable NSData *)encodeFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                            width:(int)width
+                           height:(int)height
+                   endTimestampMs:(int)endTimestampMs
+                          quality:(float)quality
+                            error:(NSError * _Nullable *)error {
+    return [self encodeFrames:frames
+                        width:width
+                       height:height
+               endTimestampMs:endTimestampMs
+                      quality:quality
+                       method:6
+                         pass:1
+                       preset:AnimatedWebPPresetPicture
+                  threadLevel:1
+                        error:error];
+}
+
 + (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
                                                              width:(int)width
                                                             height:(int)height
                                                     endTimestampMs:(int)endTimestampMs
                                                           maxBytes:(NSUInteger)maxBytes
+                                                        minQuality:(float)minQuality
+                                                            method:(int)method
+                                                              pass:(int)pass
+                                                            preset:(AnimatedWebPPreset)preset
                                                              error:(NSError * _Nullable *)error {
     if (frames.count == 0) {
         return nil;
@@ -233,8 +264,9 @@
                                    height:height
                            endTimestampMs:endTimestampMs
                                   quality:100.0f
-                                   method:6
-                                     pass:10
+                                   method:method
+                                     pass:pass
+                                   preset:preset
                               threadLevel:1
                                     error:error];
     if (q100Data && q100Data.length <= maxBytes) {
@@ -247,14 +279,14 @@
         return res;
     }
 
-    // Step 2: Full 0...100 range binary search with 8 iterations
-    float low = 0.0f;
+    // Step 2: Binary search from minQuality...100
+    float low = fmaxf(0.0f, minQuality);
     float high = 100.0f;
     NSData *bestData = nil;
-    float bestQuality = 0.0f;
+    float bestQuality = low;
     int totalIterations = 1;
 
-    for (int iter = 0; iter < 8; iter++) {
+    for (int iter = 0; iter < 7; iter++) {
         float mid = (low + high) / 2.0f;
         totalIterations++;
 
@@ -263,8 +295,9 @@
                                       height:height
                               endTimestampMs:endTimestampMs
                                      quality:mid
-                                      method:6
-                                        pass:10
+                                      method:method
+                                        pass:pass
+                                      preset:preset
                                  threadLevel:1
                                        error:nil];
         if (!midData) {
@@ -291,8 +324,9 @@
                                             height:height
                                     endTimestampMs:endTimestampMs
                                            quality:sweepQ
-                                            method:6
-                                              pass:10
+                                            method:method
+                                              pass:pass
+                                            preset:preset
                                        threadLevel:1
                                              error:nil];
             if (sweepData && sweepData.length <= maxBytes) {
@@ -315,9 +349,47 @@
     return res;
 }
 
++ (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                                                             width:(int)width
+                                                            height:(int)height
+                                                    endTimestampMs:(int)endTimestampMs
+                                                          maxBytes:(NSUInteger)maxBytes
+                                                        minQuality:(float)minQuality
+                                                             error:(NSError * _Nullable *)error {
+    return [self searchBestQualityWithFrames:frames
+                                       width:width
+                                      height:height
+                              endTimestampMs:endTimestampMs
+                                    maxBytes:maxBytes
+                                  minQuality:minQuality
+                                      method:6
+                                        pass:1
+                                      preset:AnimatedWebPPresetPicture
+                                       error:error];
+}
+
++ (nullable AnimatedWebPEncodeResult *)searchBestQualityWithFrames:(NSArray<AnimatedWebPFrame *> *)frames
+                                                             width:(int)width
+                                                            height:(int)height
+                                                    endTimestampMs:(int)endTimestampMs
+                                                          maxBytes:(NSUInteger)maxBytes
+                                                             error:(NSError * _Nullable *)error {
+    return [self searchBestQualityWithFrames:frames
+                                       width:width
+                                      height:height
+                              endTimestampMs:endTimestampMs
+                                    maxBytes:maxBytes
+                                  minQuality:0.0f
+                                      method:6
+                                        pass:1
+                                      preset:AnimatedWebPPresetPicture
+                                       error:error];
+}
+
 + (nullable NSArray<AnimatedWebPFrame *> *)decodeAnimatedWebPData:(NSData *)webpData
                                                             width:(int * _Nullable)outWidth
                                                            height:(int * _Nullable)outHeight
+                                                   totalDurationMs:(int * _Nullable)outTotalDurationMs
                                                             error:(NSError * _Nullable *)error {
     if (webpData.length == 0) {
         if (error) {
@@ -388,10 +460,13 @@
 
         NSData *frameData = [NSData dataWithBytes:buf length:frameBytes];
         AnimatedWebPFrame *frame = [[AnimatedWebPFrame alloc] initWithRGBAData:frameData
-                                                                   timestampMs:accumulated_start_timestamp
-                                                                    durationMs:duration];
+                                                                   timestampMs:accumulated_start_timestamp];
         [frames addObject:frame];
         accumulated_start_timestamp += duration;
+    }
+
+    if (outTotalDurationMs) {
+        *outTotalDurationMs = accumulated_start_timestamp;
     }
 
     WebPAnimDecoderDelete(dec);

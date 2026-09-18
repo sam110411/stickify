@@ -167,7 +167,7 @@ export const StickerVision = {
       videoUri: options.videoUri,
       startTime: options.startTime ?? 0.0,
       duration: options.duration ?? 5.0,
-      fps: options.fps ?? 24,
+      fps: options.fps ?? 30,
       encoderEngine: options.encoderEngine ?? 'libwebp',
     });
   },
