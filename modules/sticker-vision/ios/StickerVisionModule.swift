@@ -176,20 +176,12 @@ public class StickerVisionModule: Module {
     }
 
     AsyncFunction("convertVideoToAnimatedWebP") { (options: VideoConvertOptions) -> [String: Any] in
-      try await withCheckedThrowingContinuation { continuation in
-        workerQueue.async { [weak self] in
-          guard let self else {
-            continuation.resume(throwing: StickerVisionError.encodeFailed)
-            return
-          }
-          do {
-            let result = try self.performVideoConversion(options: options)
-            continuation.resume(returning: result)
-          } catch {
-            continuation.resume(throwing: error)
-          }
+      try await Task.detached(priority: .userInitiated) { [weak self] in
+        guard let self else {
+          throw StickerVisionError.encodeFailed
         }
-      }
+        return try await self.performVideoConversion(options: options)
+      }.value
     }
 
     AsyncFunction("exportToWhatsApp") { (options: WhatsAppExportOptions) -> Bool in
@@ -356,7 +348,7 @@ public class StickerVisionModule: Module {
     ]
   }
 
-  func performVideoConversion(options: VideoConvertOptions) throws -> [String: Any] {
+  func performVideoConversion(options: VideoConvertOptions) async throws -> [String: Any] {
     let sourceURL = try resolveURL(options.videoUri)
     let asset = AVURLAsset(url: sourceURL)
     let totalDurationSeconds = CMTimeGetSeconds(asset.duration)
@@ -366,87 +358,158 @@ public class StickerVisionModule: Module {
     let effectiveEnd = min(totalDurationSeconds, requestedStart + requestedDuration)
     let effectiveDuration = max(0.5, effectiveEnd - requestedStart)
 
-    let targetFps = min(20, max(8, options.fps))
-    let frameCount = max(4, Int(effectiveDuration * Double(targetFps)))
+    // Support 30 FPS for silky-smooth animation
+    let targetFps = min(30, max(15, options.fps > 0 ? options.fps : 30))
+    let frameCount = max(8, Int(effectiveDuration * Double(targetFps)))
     let frameDuration = effectiveDuration / Double(frameCount)
 
     let generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
-    generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
-    generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
 
-    var times: [NSValue] = []
+    var cmTimes: [CMTime] = []
     for i in 0..<frameCount {
       let timeSec = requestedStart + (Double(i) * frameDuration)
-      times.append(NSValue(time: CMTime(seconds: timeSec, preferredTimescale: 600)))
+      cmTimes.append(CMTime(seconds: timeSec, preferredTimescale: 600))
     }
 
     let targetSize = CGSize(width: 512, height: 512)
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1.0
-    format.opaque = false
+    format.opaque = true
     let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
 
     var sdFrames: [SDImageFrame] = []
     var firstCGImage: CGImage? = nil
 
-    for value in times {
-      let cmTime = value.timeValue
-      guard let cgImage = try? generator.copyCGImage(at: cmTime, actualTime: nil) else {
-        continue
-      }
-      if firstCGImage == nil {
-        firstCGImage = cgImage
-      }
-
-      let scaledImage = renderer.image { _ in
-        let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
-        var drawRect = CGRect.zero
-        if aspect > 1.0 {
-          let w = 512.0 * aspect
-          drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
-        } else {
-          let h = 512.0 / aspect
-          drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: h)
+    do {
+      for try await imageResult in generator.images(for: cmTimes) {
+        let cgImage = imageResult.image
+        if firstCGImage == nil {
+          firstCGImage = cgImage
         }
-        UIImage(cgImage: cgImage).draw(in: drawRect)
-      }
 
-      sdFrames.append(SDImageFrame(image: scaledImage, duration: frameDuration))
+        let scaledImage = renderer.image { context in
+          context.cgContext.interpolationQuality = .high
+          let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
+          var drawRect = CGRect.zero
+          if aspect > 1.0 {
+            let w = 512.0 * aspect
+            drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
+          } else {
+            let h = 512.0 / aspect
+            drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: h)
+          }
+          UIImage(cgImage: cgImage).draw(in: drawRect)
+        }
+
+        sdFrames.append(SDImageFrame(image: scaledImage, duration: frameDuration))
+      }
+    } catch {
+      // If some frames were collected, proceed; otherwise fallback to copyCGImage
+      if sdFrames.count < 6 {
+        sdFrames.removeAll()
+        for cmTime in cmTimes {
+          guard let cgImage = try? generator.copyCGImage(at: cmTime, actualTime: nil) else { continue }
+          if firstCGImage == nil { firstCGImage = cgImage }
+          let scaledImage = renderer.image { context in
+            context.cgContext.interpolationQuality = .high
+            let aspect = CGFloat(cgImage.width) / CGFloat(cgImage.height)
+            var drawRect = CGRect.zero
+            if aspect > 1.0 {
+              let w = 512.0 * aspect
+              drawRect = CGRect(x: (512.0 - w) / 2.0, y: 0, width: w, height: 512.0)
+            } else {
+              let h = 512.0 / aspect
+              drawRect = CGRect(x: 0, y: (512.0 - h) / 2.0, width: 512.0, height: h)
+            }
+            UIImage(cgImage: cgImage).draw(in: drawRect)
+          }
+          sdFrames.append(SDImageFrame(image: scaledImage, duration: frameDuration))
+        }
+      }
     }
 
     guard !sdFrames.isEmpty, let firstCG = firstCGImage else {
       throw StickerVisionError.encodeFailed
     }
 
-    // Attempt encoding with quality 0.65
-    var webpData = SDImageWebPCoder.shared.encodedData(
-      with: sdFrames,
-      loopCount: 0,
-      format: .webP,
-      options: [.encodeCompressionQuality: 0.65]
-    )
+    // High quality encoding with adaptive size capping (WhatsApp hard ceiling: 500 KB)
+    // 1. Try 30 FPS first with stepped high quality
+    let qualityLevels: [Double] = [0.82, 0.72, 0.62, 0.52, 0.42, 0.35]
+    var finalWebPData: Data? = nil
 
-    // WhatsApp limit: 500 KB. If it exceeds 480 KB, downsample or lower quality
-    if (webpData == nil || webpData!.count > 480_000) && sdFrames.count > 10 {
+    for q in qualityLevels {
+      let options: [SDImageCoderOption: Any] = [
+        .encodeCompressionQuality: q,
+        .encodeMaxFileSize: 490_000
+      ]
+      if let encoded = SDImageWebPCoder.shared.encodedData(
+        with: sdFrames,
+        loopCount: 0,
+        format: .webP,
+        options: options
+      ) {
+        if encoded.count <= 490_000 {
+          finalWebPData = encoded
+          break
+        } else {
+          finalWebPData = encoded
+        }
+      }
+    }
+
+    // 2. If 30 FPS still exceeds 490 KB under intense motion, adapt to 20 FPS (keeping 2 of every 3 frames)
+    if (finalWebPData == nil || finalWebPData!.count > 490_000) && sdFrames.count > 15 {
+      var smoothFrames: [SDImageFrame] = []
+      let newDuration = frameDuration * 1.5
+      for (idx, frame) in sdFrames.enumerated() where idx % 3 != 2 {
+        smoothFrames.append(SDImageFrame(image: frame.image, duration: newDuration))
+      }
+      for q in [0.70, 0.55, 0.42] {
+        let options: [SDImageCoderOption: Any] = [
+          .encodeCompressionQuality: q,
+          .encodeMaxFileSize: 490_000
+        ]
+        if let encoded = SDImageWebPCoder.shared.encodedData(
+          with: smoothFrames,
+          loopCount: 0,
+          format: .webP,
+          options: options
+        ) {
+          if encoded.count <= 490_000 {
+            finalWebPData = encoded
+            break
+          }
+        }
+      }
+    }
+
+    // 3. Safe fallback to 15 FPS if video is exceptionally complex
+    if (finalWebPData == nil || finalWebPData!.count > 490_000) && sdFrames.count > 12 {
       var reducedFrames: [SDImageFrame] = []
       for (idx, frame) in sdFrames.enumerated() where idx % 2 == 0 {
         reducedFrames.append(SDImageFrame(image: frame.image, duration: frame.duration * 2.0))
       }
-      webpData = SDImageWebPCoder.shared.encodedData(
+      let options: [SDImageCoderOption: Any] = [
+        .encodeCompressionQuality: 0.50,
+        .encodeMaxFileSize: 490_000
+      ]
+      finalWebPData = SDImageWebPCoder.shared.encodedData(
         with: reducedFrames,
         loopCount: 0,
         format: .webP,
-        options: [.encodeCompressionQuality: 0.5]
+        options: options
       )
     }
 
-    guard let finalWebPData = webpData else {
+    guard let finalData = finalWebPData else {
       throw StickerVisionError.encodeFailed
     }
 
     let outputURL = try Self.makeWebPOutputURL()
-    try finalWebPData.write(to: outputURL, options: .atomic)
+    try finalData.write(to: outputURL, options: .atomic)
 
     var trayUri = ""
     if let trayData = encodeTrayPNG(cgImage: firstCG) {
@@ -462,7 +525,7 @@ public class StickerVisionModule: Module {
       "height": 512,
       "duration": effectiveDuration,
       "frameCount": sdFrames.count,
-      "size": finalWebPData.count,
+      "size": finalData.count,
       "isAnimated": true
     ]
   }

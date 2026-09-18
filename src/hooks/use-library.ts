@@ -144,7 +144,7 @@ export function useLibrary() {
   );
 
   const exportSingleStickerToWhatsApp = useCallback(
-    async (sticker: StickerRecord) => {
+    async (sticker: StickerRecord, options?: { packName?: string; author?: string }) => {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       try {
         const canOpen = await Linking.canOpenURL('whatsapp://');
@@ -153,13 +153,24 @@ export function useLibrary() {
           return;
         }
 
+        let packName = options?.packName?.trim();
+        let author = options?.author?.trim();
+
+        if (!packName && sticker.packId) {
+          const pack = packs.find((p) => p.id === sticker.packId);
+          if (pack) {
+            packName = pack.name;
+            author = pack.author;
+          }
+        }
+
         const isAnimated =
           Boolean(sticker.isAnimated) || sticker.filePath.toLowerCase().endsWith('.webp');
 
         await StickerVision.exportToWhatsApp({
           identifier: `single-${sticker.id}`,
-          name: 'Stickify Sticker',
-          publisher: 'Stickify',
+          name: packName || 'Stickify Sticker',
+          publisher: author || 'Stickify',
           trayImageUri: sticker.filePath,
           stickerUris: [sticker.filePath],
           stickerEmojis: [sticker.emojis],
@@ -170,7 +181,7 @@ export function useLibrary() {
         Alert.alert('Export Failed', 'Could not export sticker to WhatsApp.');
       }
     },
-    []
+    [packs]
   );
 
   return {

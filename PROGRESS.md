@@ -66,10 +66,11 @@ As of version **v0.5.0**, the app supports:
 
 ## 3. Notable Fixes & Engineering Milestones
 
-| Issue | Root Cause | Resolution |
-|---|---|---|
+| **Video Sticker FPS & Stuttering** | `AVAssetImageGenerator` had 0.05s keyframe tolerance causing repeated duplicate frames (~4–6 fps). | Set `requestedTimeToleranceBefore = .zero` and `.zero` after; upgraded extraction pipeline to Swift `generator.images(for:)` AsyncSequence at **30 FPS**. |
+| **Video Sticker Visual Quality & 500 KB Limit** | Hardcoded low quality (0.5) caused blurriness; high fps risked exceeding WhatsApp's 500 KB limit. | Added multi-stage adaptive encoding (`[0.82, 0.72, 0.62, 0.52, 0.42, 0.35]`) with `.encodeMaxFileSize: 490_000`, high interpolation quality, and smooth fallback tiers (20 FPS, 15 FPS) for extreme motion. |
+| **Separate Photo vs Video Picker Prompt** | "+ Create Sticker" presented an ActionSheet asking "Photo Sticker" vs "Video Sticker". | Replaced with unified media picker directly opening iOS native gallery with `['images', 'videos']` enabled. |
+| **Missing Pack Metadata on WhatsApp Export** | Unpackaged single stickers exported with hardcoded "Stickify Sticker" and "Stickify" author names. | Added `WhatsAppExportModal` and inline `ExportPromptModal` fields allowing users to specify custom **Sticker Pack Name** and **Sticker Pack Author**; automatically bypassed if sticker belongs to an existing pack. |
 | **Video Sticker Trimming UI** | Creating a custom video trimmer in JS adds complexity and frame-scrubbing lag. | Used native iOS `UIVideoEditorController` via Swift module for Apple's built-in yellow handle trimmer. |
-| **WhatsApp Animated Limit (> 500 KB)** | Video frames can exceed WhatsApp's 500 KB ceiling. | Dynamically checks WebP byte size and applies adaptive quality/frame reduction if size > 480 KB. |
 | **Premature Photos Permission Prompt** | Tapping save immediately requested camera roll access and wrote to Photos. | Replaced with `ExportPromptModal` prompting to export to WhatsApp or save in app. |
 | **WhatsApp Export Failure** | iOS ImageIO lacks built-in WebP export writer in `CGImageDestination`. | Integrated `SDWebImageWebPCoder` for pure Swift static and animated WebP encoding. |
 | **Tray Image Size Limit (> 51.2 KB)** | `UIGraphicsImageRenderer` defaulted to 3x screen scale, generating 288×288 PNGs. | Set `format.scale = 1.0` to lock output strictly to 96×96 pixels (~5–12 KB). |

@@ -275,22 +275,25 @@ export default function EditorScreen() {
     }
   }, [busySaving, activeImageUri, renderOptions]);
 
-  const handleExportWhatsApp = useCallback(async () => {
-    if (!exportedSticker) return;
-    const canOpen = await Linking.canOpenURL('whatsapp://');
-    if (!canOpen) {
-      Alert.alert('WhatsApp Not Installed', 'WhatsApp is not installed on this device.');
-      return;
-    }
-    await StickerVision.exportToWhatsApp({
-      identifier: exportedSticker.id,
-      name: 'Stickify Sticker',
-      publisher: 'Stickify',
-      trayImageUri: exportedSticker.filePath,
-      stickerUris: [exportedSticker.filePath],
-      animated: false,
-    });
-  }, [exportedSticker]);
+  const handleExportWhatsApp = useCallback(
+    async (packName: string, authorName: string) => {
+      if (!exportedSticker) return;
+      const canOpen = await Linking.canOpenURL('whatsapp://');
+      if (!canOpen) {
+        Alert.alert('WhatsApp Not Installed', 'WhatsApp is not installed on this device.');
+        return;
+      }
+      await StickerVision.exportToWhatsApp({
+        identifier: exportedSticker.id,
+        name: packName.trim() || 'Stickify Sticker',
+        publisher: authorName.trim() || 'Stickify',
+        trayImageUri: exportedSticker.filePath,
+        stickerUris: [exportedSticker.filePath],
+        animated: false,
+      });
+    },
+    [exportedSticker]
+  );
 
   const handleSavePhotos = useCallback(async () => {
     if (!exportedSticker) return;

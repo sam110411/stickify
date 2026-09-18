@@ -3,13 +3,11 @@ import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
-  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   FlatList,
   Linking,
   Modal,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -27,16 +25,16 @@ import { PackCard } from '@/components/library/pack-card';
 import { AddToPackModal } from '@/components/library/add-to-pack-modal';
 import { CreatePackModal } from '@/components/library/create-pack-modal';
 import { ExportPromptModal } from '@/components/export/export-prompt-modal';
+import { WhatsAppExportModal } from '@/components/export/whatsapp-export-modal';
 import { Spacing } from '@/constants/theme';
 import { StickerRecord } from '@/db/types';
 import { StickerRepository } from '@/db/sticker-repository';
 import { StickerVision } from '@/modules/vision';
 import { useLibrary } from '@/hooks/use-library';
-import { useStickerImport } from '@/hooks/use-sticker-import';
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { pickAndEdit, isPicking } = useStickerImport();
+  const [isPicking, setIsPicking] = useState(false);
   const [tab, setTab] = useState<'stickers' | 'packs'>('stickers');
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -63,9 +61,19 @@ export default function HomeScreen() {
     }, [refresh])
   );
 
+  const [whatsAppExportSticker, setWhatsAppExportSticker] = useState<StickerRecord | null>(null);
+
+  const handleExportSticker = (sticker: StickerRecord) => {
+    if (sticker.packId) {
+      exportSingleStickerToWhatsApp(sticker);
+    } else {
+      setWhatsAppExportSticker(sticker);
+    }
+  };
+
   const toggleSelectSticker = (sticker: StickerRecord) => {
     if (!isSelecting) {
-      exportSingleStickerToWhatsApp(sticker);
+      handleExportSticker(sticker);
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -107,38 +115,15 @@ export default function HomeScreen() {
   const [videoExportModalVisible, setVideoExportModalVisible] = useState(false);
   const [newVideoSticker, setNewVideoSticker] = useState<StickerRecord | null>(null);
 
-  const handleCreatePress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: ['Cancel', 'Photo Sticker', 'Video Sticker'],
-          cancelButtonIndex: 0,
-        },
-        (buttonIndex) => {
-          if (buttonIndex === 1) {
-            pickAndEdit();
-          } else if (buttonIndex === 2) {
-            handlePickVideo();
-          }
-        }
-      );
-    } else {
-      Alert.alert('Create Sticker', 'Choose sticker type', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Photo Sticker', onPress: pickAndEdit },
-        { text: 'Video Sticker', onPress: handlePickVideo },
-      ]);
-    }
-  };
-
-  const handlePickVideo = async () => {
+  const handleCreatePress = async () => {
     try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setIsPicking(true);
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted && permission.status !== 'granted') {
         Alert.alert(
           'Photos Access Is Off',
-          'Stickify needs access to your photos to import videos.',
+          'Stickify needs access to your photos to create stickers.',
           [
             { text: 'Not Now', style: 'cancel' },
             { text: 'Open Settings', onPress: () => Linking.openSettings() },
@@ -148,7 +133,7 @@ export default function HomeScreen() {
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['videos'],
+        mediaTypes: ['images', 'videos'],
         allowsEditing: false,
         quality: 1,
       });
@@ -158,46 +143,57 @@ export default function HomeScreen() {
       }
 
       const asset = result.assets[0];
-      let videoUri = asset.uri;
-      const durationMs = asset.duration ?? 0;
+      const isVideo =
+        asset.type === 'video' ||
+        (asset.duration != null && asset.duration > 0) ||
+        /\.(mp4|mov|m4v|webm)$/i.test(asset.uri);
 
-      // If video duration is over 5 seconds (5000 ms), use native iOS trimmer
-      if (durationMs > 5000) {
-        try {
-          videoUri = await StickerVision.trimVideo(asset.uri, 5.0);
-        } catch (trimError: any) {
-          if (trimError?.message?.includes('CANCELED')) {
+      if (isVideo) {
+        let videoUri = asset.uri;
+        const durationMs = asset.duration ?? 0;
+
+        // If video duration is over 5 seconds (5000 ms), use native iOS trimmer
+        if (durationMs > 5000) {
+          try {
+            videoUri = await StickerVision.trimVideo(asset.uri, 5.0);
+          } catch (trimError: any) {
+            if (trimError?.message?.includes('CANCELED')) {
+              return;
+            }
+            console.warn('[Home] Video trim canceled or failed:', trimError);
             return;
           }
-          console.warn('[Home] Video trim canceled or failed:', trimError);
-          return;
         }
+
+        setVideoProcessing(true);
+        setVideoStatusText('Converting to 30 FPS animated sticker…');
+
+        const converted = await StickerVision.convertVideoToAnimatedWebP({
+          videoUri,
+          duration: 5.0,
+          fps: 30,
+        });
+
+        const saved = await StickerRepository.saveSticker({
+          filePath: converted.uri,
+          width: 512,
+          height: 512,
+          emojis: [],
+          isAnimated: true,
+        });
+
+        await refresh();
+        setNewVideoSticker(saved);
+        setVideoExportModalVisible(true);
+      } else {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        router.push({ pathname: '/editor', params: { uri: asset.uri } });
       }
-
-      setVideoProcessing(true);
-      setVideoStatusText('Converting to animated sticker…');
-
-      const converted = await StickerVision.convertVideoToAnimatedWebP({
-        videoUri,
-        duration: 5.0,
-        fps: 12,
-      });
-
-      const saved = await StickerRepository.saveSticker({
-        filePath: converted.uri,
-        width: 512,
-        height: 512,
-        emojis: [],
-        isAnimated: true,
-      });
-
-      await refresh();
-      setNewVideoSticker(saved);
-      setVideoExportModalVisible(true);
     } catch (error) {
-      console.error('[Home] Video sticker creation failed:', error);
-      Alert.alert('Conversion Failed', 'Could not create video sticker from this video.');
+      console.error('[Home] Create sticker failed:', error);
+      Alert.alert('Error', 'Could not process the selected media.');
     } finally {
+      setIsPicking(false);
       setVideoProcessing(false);
       setVideoStatusText('');
     }
@@ -326,7 +322,7 @@ export default function HomeScreen() {
                 isSelected={selectedIds.has(item.id)}
                 onPress={toggleSelectSticker}
                 onDelete={deleteSticker}
-                onExportWhatsApp={exportSingleStickerToWhatsApp}
+                onExportWhatsApp={handleExportSticker}
                 onAddToPack={(s) => {
                   setSingleStickerForPack(s);
                   setAddToPackVisible(true);
@@ -460,9 +456,9 @@ export default function HomeScreen() {
         visible={videoExportModalVisible}
         stickerUri={newVideoSticker?.filePath ?? null}
         isAnimated={true}
-        onExportWhatsApp={async () => {
+        onExportWhatsApp={async (packName, author) => {
           if (newVideoSticker) {
-            await exportSingleStickerToWhatsApp(newVideoSticker);
+            await exportSingleStickerToWhatsApp(newVideoSticker, { packName, author });
           }
         }}
         onSaveInApp={() => setVideoExportModalVisible(false)}
@@ -476,6 +472,20 @@ export default function HomeScreen() {
           await MediaLibrary.Asset.create(newVideoSticker.filePath);
         }}
         onClose={() => setVideoExportModalVisible(false)}
+      />
+
+      {/* Unpackaged Sticker WhatsApp Export Modal */}
+      <WhatsAppExportModal
+        visible={whatsAppExportSticker !== null}
+        stickerUri={whatsAppExportSticker?.filePath ?? null}
+        isAnimated={Boolean(whatsAppExportSticker?.isAnimated)}
+        onExport={async (packName, author) => {
+          if (whatsAppExportSticker) {
+            await exportSingleStickerToWhatsApp(whatsAppExportSticker, { packName, author });
+            setWhatsAppExportSticker(null);
+          }
+        }}
+        onClose={() => setWhatsAppExportSticker(null)}
       />
     </SafeAreaView>
   );
