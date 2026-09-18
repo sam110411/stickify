@@ -463,7 +463,7 @@ public class StickerVisionModule: Module {
   static func recompressAnimatedWebP(data: Data, maxBytes: Int = maxAnimatedWebPBytes) -> Data? {
     var width: Int32 = 0
     var height: Int32 = 0
-    if let decodedFrames = AnimatedWebPEncoder.decodeAnimatedWebPData(data, width: &width, height: &height),
+    if let decodedFrames = try? AnimatedWebPEncoder.decodeAnimatedWebPData(data, width: &width, height: &height),
        !decodedFrames.isEmpty {
       let totalDurationMs: Int32
       if let last = decodedFrames.last {
@@ -472,13 +472,12 @@ public class StickerVisionModule: Module {
         totalDurationMs = 5000
       }
 
-      if let result = AnimatedWebPEncoder.searchBestQuality(
+      if let result = try? AnimatedWebPEncoder.searchBestQuality(
         withFrames: decodedFrames,
         width: width,
         height: height,
         endTimestampMs: totalDurationMs,
-        maxBytes: UInt(maxBytes),
-        error: nil
+        maxBytes: UInt(maxBytes)
       ), result.data.count <= maxBytes {
         return result.data
       }
@@ -751,6 +750,30 @@ public class StickerVisionModule: Module {
     return encodeTrayPNG(cgImage: cgImage)
   }
 
+  func encodeTrayImage(uiImage: UIImage) -> Data? {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format)
+    let scaledImage = renderer.image { _ in
+      let aspect = uiImage.size.width / max(1.0, uiImage.size.height)
+      var drawRect = CGRect.zero
+      if aspect > 1.0 {
+        let w = 96.0 * aspect
+        drawRect = CGRect(x: (96.0 - w) / 2.0, y: 0, width: w, height: 96.0)
+      } else {
+        let h = 96.0 / aspect
+        drawRect = CGRect(x: 0, y: (96.0 - h) / 2.0, width: 96.0, height: h)
+      }
+      uiImage.draw(in: drawRect)
+    }
+
+    if let pngData = scaledImage.pngData(), pngData.count <= 49_000 {
+      return pngData
+    }
+    return scaledImage.jpegData(compressionQuality: 0.8)
+  }
+
   func performVideoConversion(options: VideoConvertOptions) async throws -> [String: Any] {
     if options.encoderEngine.lowercased() == "sdwebimage" {
       return try await performLegacyVideoConversion(options: options)
@@ -798,13 +821,12 @@ public class StickerVisionModule: Module {
         duration: effectiveDuration
       )
 
-      guard let encodeResult = AnimatedWebPEncoder.searchBestQuality(
+      guard let encodeResult = try? AnimatedWebPEncoder.searchBestQuality(
         withFrames: candidateFrames,
         width: 512,
         height: 512,
         endTimestampMs: totalMs,
-        maxBytes: UInt(Self.maxAnimatedWebPBytes),
-        error: nil
+        maxBytes: UInt(Self.maxAnimatedWebPBytes)
       ), encodeResult.data.count <= Self.maxAnimatedWebPBytes else {
         continue
       }
@@ -821,7 +843,9 @@ public class StickerVisionModule: Module {
       default: meetsTierThreshold = true
       }
 
-      let compositeScore = (Double(candidateFps) / 30.0) * 0.4 + (Double(q) / 100.0) * 0.6
+      let fpsRatio: Double = Double(candidateFps) / 30.0
+      let qualityRatio: Double = Double(q) / 100.0
+      let compositeScore: Double = (fpsRatio * 0.4) + (qualityRatio * 0.6)
       evaluatedCandidates.append((fps: candidateFps, result: encodeResult, score: compositeScore))
 
       if meetsTierThreshold {
