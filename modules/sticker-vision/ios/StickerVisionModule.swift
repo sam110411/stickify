@@ -1209,7 +1209,7 @@ public class StickerVisionModule: Module {
       "size": finalData.count,
       "isAnimated": true,
       "fps": selectedFps,
-      "quality": Double(bestQuality),
+      "quality": Double(finalResultQuality),
       "sourceFps": sourceFps,
       "encoderEngine": "libwebp"
     ]
